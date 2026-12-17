@@ -20,6 +20,7 @@ maintainers.
 - Resource limits on decoders, checked before scrypt runs: `max_work_factor` caps header scrypt
   cost, and `max_chunk_size` applies to both age v1 and age-rt headers. Encoders accept keyword-only
   `work_factor` (default 18); `WORK_FACTOR` and `MAX_WORK_FACTOR` are public.
+- Tests against the official C2SP CCTV age test vectors.
 
 ### Changed
 

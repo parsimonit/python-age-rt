@@ -66,6 +66,25 @@ The test suite is split into the following modules:
 - **`conftest.py`** - Shared fixtures and helper functions
   - Pytest fixtures for common test data (passphrases, chunks, payloads)
   - Helper functions: `age_encode()`, `age_rt_encode()`
+- **`test_cctv.py`** - Harness for the official age test vectors
+  - Vendored C2SP CCTV vectors under `tests/vectors/cctv-age/`
+  - Passphrase vectors through `decode_bytes()` and the chunk iterators
+  - Recipient-independent vectors through the internal file-key hook
+  - Skips ASCII armor and recipient-specific X25519/hybrid vectors
+
+### Updating the CCTV vectors
+
+`tests/vectors/cctv-age/` is generated, not edited. To move to a newer upstream
+commit, update `COMMIT` in `scripts/update-cctv-age.sh` and run it:
+
+```bash
+scripts/update-cctv-age.sh
+```
+
+The script downloads the pinned C2SP CCTV tarball, replaces
+`tests/vectors/cctv-age/testdata/` with `age/testdata/`, copies the upstream
+README (which contains the licence text), and writes the commit hash to
+`tests/vectors/cctv-age/COMMIT`. Commit the resulting changes together.
 
 ## Running Tests
 
