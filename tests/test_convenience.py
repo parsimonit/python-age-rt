@@ -21,7 +21,7 @@ def test_encode_file_decode_file_age_rt(passphrase, sample_chunks):
     """Test encode_file and decode_file with age-rt format."""
     # Encode to file
     output = io.BytesIO()
-    encode_file(sample_chunks, output, AgeRTEncoder.from_passphrase(passphrase))
+    encode_file(sample_chunks, output, AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
 
     # Decode from file
     output.seek(0)
@@ -37,7 +37,7 @@ def test_encode_file_decode_file_age_v1(passphrase, large_chunk):
 
     # Encode to file
     output = io.BytesIO()
-    encode_file(chunks, output, AgeEncoder.from_passphrase(passphrase))
+    encode_file(chunks, output, AgeEncoder.from_passphrase(passphrase, work_factor=10))
 
     # Decode from file
     output.seek(0)
@@ -50,7 +50,9 @@ def test_encode_file_decode_file_age_v1(passphrase, large_chunk):
 def test_encode_bytes_decode_bytes_age_rt(passphrase, sample_chunks):
     """Test encode_bytes and decode_bytes with age-rt format."""
     # Encode to bytes
-    encrypted = encode_bytes(sample_chunks, AgeRTEncoder.from_passphrase(passphrase))
+    encrypted = encode_bytes(
+        sample_chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+    )
     assert isinstance(encrypted, bytes)
 
     # Decode from bytes
@@ -64,7 +66,7 @@ def test_encode_bytes_decode_bytes_age_v1(passphrase):
     chunks = [plaintext]
 
     # Encode to bytes
-    encrypted = encode_bytes(chunks, AgeEncoder.from_passphrase(passphrase))
+    encrypted = encode_bytes(chunks, AgeEncoder.from_passphrase(passphrase, work_factor=10))
     assert isinstance(encrypted, bytes)
 
     # Decode from bytes
@@ -75,13 +77,17 @@ def test_encode_bytes_decode_bytes_age_v1(passphrase):
 def test_encode_bytes_decode_bytes_auto_decoder(passphrase, sample_chunks):
     """Test that encode_bytes output can be decoded with AgeAutoDecoder."""
     # Encode with age-rt
-    encrypted_rt = encode_bytes(sample_chunks, AgeRTEncoder.from_passphrase(passphrase))
+    encrypted_rt = encode_bytes(
+        sample_chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+    )
     decoded_rt = list(decode_bytes(encrypted_rt, AgeAutoDecoder(passphrase)))
     assert decoded_rt == sample_chunks
 
     # Encode with age v1
     plaintext = b"test data"
-    encrypted_age = encode_bytes([plaintext], AgeEncoder.from_passphrase(passphrase))
+    encrypted_age = encode_bytes(
+        [plaintext], AgeEncoder.from_passphrase(passphrase, work_factor=10)
+    )
     decoded_age = list(decode_bytes(encrypted_age, AgeAutoDecoder(passphrase)))
     assert b"".join(decoded_age) == plaintext
 
@@ -92,7 +98,7 @@ def test_decode_file_with_real_file_operations(passphrase, sample_chunks, tmp_pa
 
     # Encode to real file
     with open(file_path, "wb") as f:
-        encode_file(sample_chunks, f, AgeRTEncoder.from_passphrase(passphrase))
+        encode_file(sample_chunks, f, AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
 
     # Decode from real file
     with open(file_path, "rb") as f:
@@ -104,7 +110,7 @@ def test_decode_file_with_real_file_operations(passphrase, sample_chunks, tmp_pa
 def test_encode_bytes_empty_chunks(passphrase):
     """Test encode_bytes with empty chunk list."""
     # Empty input should produce header + final empty chunk
-    encrypted = encode_bytes([], AgeRTEncoder.from_passphrase(passphrase))
+    encrypted = encode_bytes([], AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
 
     decoded = list(decode_bytes(encrypted, AgeRTDecoder(passphrase)))
     # The sole empty chunk is the end-of-stream marker and is not yielded
@@ -115,7 +121,9 @@ def test_decode_bytes_wrong_passphrase(passphrase, passphrase_wrong, sample_chun
     """Test decode_bytes with wrong passphrase."""
     from age_rt import WrongPassphraseError
 
-    encrypted = encode_bytes(sample_chunks, AgeRTEncoder.from_passphrase(passphrase))
+    encrypted = encode_bytes(
+        sample_chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+    )
 
     with pytest.raises(WrongPassphraseError):
         list(decode_bytes(encrypted, AgeRTDecoder(passphrase_wrong)))
@@ -135,7 +143,7 @@ def test_encode_file_large_chunks(passphrase, tmp_path):
         encode_file(
             chunks,
             f,
-            AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size),
+            AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size, work_factor=10),
         )
 
     # Decode and verify

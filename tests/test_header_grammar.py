@@ -28,7 +28,7 @@ def test_hook_accepts_arbitrary_well_formed_stanzas():
 
 
 def test_hook_roundtrip_with_real_encoder_header():
-    encoder = AgeEncoder.from_passphrase("pw")
+    encoder = AgeEncoder.from_passphrase("pw", work_factor=10)
     wire = encoder.get_header() + encoder.encode_chunk(b"data")
     # The hook cannot know the file key of a random encoder: MAC fails
     with pytest.raises(HeaderParseError, match="MAC"):

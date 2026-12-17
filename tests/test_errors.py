@@ -22,7 +22,9 @@ from age_rt import (
 def test_chunk_too_large_encoder(passphrase):
     """Test that encoder rejects chunks exceeding max_chunk_size."""
     max_chunk_size = 8192
-    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size)
+    encoder = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=max_chunk_size, work_factor=10
+    )
 
     # Chunk exceeding limit should fail
     with pytest.raises(ValueError, match="Chunk too large"):
@@ -37,7 +39,7 @@ def test_chunk_length_exceeds_max_decoder(passphrase):
     max_chunk = 1024
 
     # Create a valid header
-    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk, work_factor=10)
     header = encoder.get_header()
 
     # Manually craft invalid chunk (length exceeds max)
@@ -95,12 +97,12 @@ def test_corrupted_scrypt_work_factor(passphrase):
     # This is tricky because _encode_age_scrypt_header uses correct work factor
     # Let's modify a valid header - use age-rt identifier
     valid_header = _encode_age_scrypt_header(
-        passphrase, os.urandom(16), os.urandom(16), _AGE_RT_IDENTIFIER
+        passphrase, os.urandom(16), os.urandom(16), _AGE_RT_IDENTIFIER, work_factor=10
     )
 
-    # Replace work factor 18 with an invalid encoding
+    # Replace work factor 10 with an invalid encoding
     for bad in (b"0", b"010", b"+10", b"1x", b"99999999999999999999"):
-        invalid_header = valid_header.replace(b" 18\n", b" " + bad + b"\n")
+        invalid_header = valid_header.replace(b" 10\n", b" " + bad + b"\n")
         with pytest.raises(HeaderParseError, match="work factor"):
             decoder = AgeRTDecoder(passphrase)
             list(iter_decode_callable(io.BytesIO(invalid_header).read, decoder))
@@ -118,7 +120,7 @@ def test_header_hmac_failure(passphrase, passphrase_wrong):
 
 def test_zero_byte_non_final_chunk(passphrase):
     """Test that zero-byte non-final chunks are valid for age-rt."""
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
 
@@ -133,7 +135,7 @@ def test_zero_byte_non_final_chunk(passphrase):
 
 def test_encoder_after_finalization(passphrase):
     """Test that encoding after finalization raises error."""
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     encoder.encode_chunk(b"test", is_final=True)
 
     with pytest.raises(RuntimeError, match="already finalized"):

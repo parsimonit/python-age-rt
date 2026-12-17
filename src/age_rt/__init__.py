@@ -82,6 +82,8 @@ except PackageNotFoundError:
 
 __all__ = [
     "CHUNK_SIZE",
+    "MAX_WORK_FACTOR",
+    "WORK_FACTOR",
     "AgeAutoDecoder",
     "AgeDecoder",
     "AgeEncoder",
@@ -121,6 +123,9 @@ _AGE_FILE_KEY_SIZE = 16  # age v1 and age-rt: 128-bit file key
 _SCRYPT_CONTEXT = b"age-encryption.org/v1/scrypt"
 CHUNK_SIZE = 65536  # Standard age chunk size (64 KiB)
 _MAX_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MiB absolute maximum for DoS protection
+WORK_FACTOR = 18  # Default scrypt work factor of encoders (N = 2**18), as in age
+MAX_WORK_FACTOR = 22  # Default upper limit of decoders (N = 2**22), as in age
+_MAX_WORK_FACTOR_LIMIT = 30  # Largest accepted work_factor / max_work_factor argument
 _MAX_HEADER_SIZE = 4096  # Header cap in bytes; larger headers are rejected while scanning
 
 RunSync: TypeAlias = Callable[[Callable[[], None]], Awaitable[object]]
@@ -266,6 +271,11 @@ class Decoder(Protocol):
 # ============================================================================
 
 
+def _check_work_factor(value: int, name: str) -> None:
+    if not 1 <= value <= _MAX_WORK_FACTOR_LIMIT:
+        raise ValueError(f"{name} must be 1..{_MAX_WORK_FACTOR_LIMIT}")
+
+
 def _scrypt_derive(passphrase: str, salt: bytes, work_factor: int) -> bytes:
     """Derive the 32-byte wrap key via scrypt (CPU- and memory-heavy: ~0.5 s/256 MiB at 18)."""
     kdf = Scrypt(salt=_SCRYPT_CONTEXT + salt, length=32, n=2**work_factor, r=8, p=1)
@@ -277,6 +287,7 @@ def _encode_age_scrypt_header(
     file_key: bytes,
     scrypt_salt: bytes,
     identifier: str,
+    work_factor: int = WORK_FACTOR,
 ) -> bytes:
     """
     Encode age-format scrypt header stanza and HMAC.
@@ -285,12 +296,13 @@ def _encode_age_scrypt_header(
     """
     if len(scrypt_salt) != 16:
         raise ValueError("Salt must be 16 bytes")
-    wrap_key = _scrypt_derive(passphrase, scrypt_salt, 18)
+    _check_work_factor(work_factor, "work_factor")
+    wrap_key = _scrypt_derive(passphrase, scrypt_salt, work_factor)
     wrapped_key = ChaCha20Poly1305(wrap_key).encrypt(b"\x00" * 12, file_key, None)
     salt_b64 = _b64_encode(scrypt_salt)
     body_b64 = _b64_encode_wrapped(wrapped_key)
     # Build header_no_mac: ends with b"---" (no space or newline)
-    header_no_mac = (f"{identifier}\n-> scrypt {salt_b64} 18\n{body_b64}\n---").encode()
+    header_no_mac = (f"{identifier}\n-> scrypt {salt_b64} {work_factor}\n{body_b64}\n---").encode()
     mac = _hmac.new(_header_mac_key(file_key), header_no_mac, _hashlib.sha256).digest()
     return header_no_mac + b" " + _b64_encode(mac).encode("ascii") + b"\n"
 
@@ -496,13 +508,13 @@ class _Unlock:
 _WORK_FACTOR_FIELD = re.compile(r"[1-9][0-9]?")
 
 
-def _prepare_unlock(parsed: _Header) -> _Unlock:
+def _prepare_unlock(parsed: _Header, max_work_factor: int) -> _Unlock:
     """
     Cheap validation of the recipient stanzas; no key derivation happens here.
 
     Raises:
         WrongPassphraseError: If the header has no scrypt stanza at all.
-        HeaderParseError: If the scrypt stanza is malformed or not alone.
+        HeaderParseError: If the scrypt stanza is malformed, not alone, or exceeds the limit.
     """
     scrypt = [s for s in parsed.stanzas if s.args[0] == "scrypt"]
     if not scrypt:
@@ -518,8 +530,10 @@ def _prepare_unlock(parsed: _Header) -> _Unlock:
     if not _WORK_FACTOR_FIELD.fullmatch(stanza.args[2]):
         raise HeaderParseError(f"Invalid scrypt work factor encoding: {stanza.args[2]!r}")
     work_factor = int(stanza.args[2])
-    if work_factor != 18:
-        raise HeaderParseError(f"Unsupported scrypt work factor: 2^{work_factor}")
+    if work_factor > max_work_factor:
+        raise HeaderParseError(
+            f"scrypt work factor 2^{work_factor} exceeds max_work_factor={max_work_factor}"
+        )
     if len(stanza.body) != _AGE_FILE_KEY_SIZE + 16:
         raise HeaderParseError("Invalid scrypt stanza body length")
     return _Unlock(parsed, salt, work_factor, stanza.body)
@@ -582,8 +596,10 @@ class _HeaderParser:
 class _Unlocker:
     """Shared two-phase header handling of the decoders."""
 
-    def __init__(self, passphrase: str) -> None:
+    def __init__(self, passphrase: str, max_work_factor: int) -> None:
+        _check_work_factor(max_work_factor, "max_work_factor")
         self._passphrase = passphrase
+        self._max_work_factor = max_work_factor
         self._hp = _HeaderParser()
         self._pending: _Unlock | None = None
         self._file_key: bytes | None = None
@@ -665,7 +681,13 @@ class AgeRTEncoder:
         self._finalized = False
 
     @classmethod
-    def from_passphrase(cls, passphrase: str, max_chunk_size: int = CHUNK_SIZE) -> "AgeRTEncoder":
+    def from_passphrase(
+        cls,
+        passphrase: str,
+        max_chunk_size: int = CHUNK_SIZE,
+        *,
+        work_factor: int = WORK_FACTOR,
+    ) -> "AgeRTEncoder":
         """
         Create encoder from passphrase with age scrypt header.
 
@@ -677,15 +699,18 @@ class AgeRTEncoder:
             passphrase: User passphrase
             max_chunk_size: Maximum chunk size (default 65536). Non-standard values produce
                           non-interoperable files with modified identifier.
+            work_factor: scrypt work factor, N = 2**work_factor (default 18, range 1..30).
+                Decoders reject work factors above their max_work_factor (default 22).
 
         Returns:
             New AgeRTEncoder instance
 
         Raises:
-            ValueError: If max_chunk_size is invalid
+            ValueError: If max_chunk_size or work_factor is invalid
         """
         if max_chunk_size < 1 or max_chunk_size > _MAX_CHUNK_SIZE:
             raise ValueError(f"max_chunk_size must be 1..{_MAX_CHUNK_SIZE}")
+        _check_work_factor(work_factor, "work_factor")
 
         file_key = os.urandom(_AGE_FILE_KEY_SIZE)
         scrypt_salt = os.urandom(16)
@@ -696,7 +721,9 @@ class AgeRTEncoder:
         else:
             identifier = _build_identifier(_AGE_RT_IDENTIFIER, maxchunk=max_chunk_size)
 
-        age_header = _encode_age_scrypt_header(passphrase, file_key, scrypt_salt, identifier)
+        age_header = _encode_age_scrypt_header(
+            passphrase, file_key, scrypt_salt, identifier, work_factor
+        )
         return cls(file_key=file_key, age_header=age_header, max_chunk_size=max_chunk_size)
 
     @property
@@ -794,20 +821,28 @@ class AgeRTDecoder(_Unlocker):
         CHUNK_DATA = auto()
         DONE = auto()
 
-    def __init__(self, passphrase: str, max_chunk_size: int = CHUNK_SIZE):
+    def __init__(
+        self,
+        passphrase: str,
+        max_chunk_size: int = CHUNK_SIZE,
+        *,
+        max_work_factor: int = MAX_WORK_FACTOR,
+    ):
         """
         Initialize decoder with passphrase.
 
         Args:
             passphrase: Passphrase for decryption
             max_chunk_size: Maximum chunk size to accept (default 65536)
+            max_work_factor: Highest scrypt work factor to accept (default 22, range 1..30);
+                larger values in the header are rejected before any key derivation.
 
         Raises:
-            ValueError: If max_chunk_size is invalid
+            ValueError: If max_chunk_size or max_work_factor is invalid
         """
         if max_chunk_size < 1 or max_chunk_size > _MAX_CHUNK_SIZE:
             raise ValueError(f"max_chunk_size must be 1..{_MAX_CHUNK_SIZE}")
-        super().__init__(passphrase)
+        super().__init__(passphrase, max_work_factor)
 
         self._max_chunk_size = max_chunk_size
         self._header_max_chunk_size = CHUNK_SIZE
@@ -829,7 +864,7 @@ class AgeRTDecoder(_Unlocker):
                 f"Header max_chunk_size {header_maxchunk} exceeds "
                 f"decoder limit {self._max_chunk_size}"
             )
-        self._pending = _prepare_unlock(parsed)
+        self._pending = _prepare_unlock(parsed, self._max_work_factor)
         self._header_max_chunk_size = header_maxchunk
         self._state = AgeRTDecoder._State.NONCE
         self._bytes_wanted = 16
@@ -971,7 +1006,13 @@ class AgeEncoder:
         self._finalized = False
 
     @classmethod
-    def from_passphrase(cls, passphrase: str, chunk_size: int = CHUNK_SIZE) -> "AgeEncoder":
+    def from_passphrase(
+        cls,
+        passphrase: str,
+        chunk_size: int = CHUNK_SIZE,
+        *,
+        work_factor: int = WORK_FACTOR,
+    ) -> "AgeEncoder":
         """
         Create encoder from passphrase with age scrypt header.
 
@@ -982,15 +1023,18 @@ class AgeEncoder:
             passphrase: User passphrase
             chunk_size: Fixed chunk size (default 65536). Non-standard values produce
                        non-interoperable files with modified identifier.
+            work_factor: scrypt work factor, N = 2**work_factor (default 18, range 1..30).
+                Decoders reject work factors above their max_work_factor (default 22).
 
         Returns:
             New AgeEncoder instance
 
         Raises:
-            ValueError: If chunk_size is invalid
+            ValueError: If chunk_size or work_factor is invalid
         """
         if chunk_size < 1 or chunk_size > _MAX_CHUNK_SIZE:
             raise ValueError(f"chunk_size must be 1..{_MAX_CHUNK_SIZE}")
+        _check_work_factor(work_factor, "work_factor")
 
         file_key = os.urandom(_AGE_FILE_KEY_SIZE)
         scrypt_salt = os.urandom(16)
@@ -1001,7 +1045,9 @@ class AgeEncoder:
         else:
             identifier = _build_identifier(_AGE_IDENTIFIER, chunk=chunk_size)
 
-        age_header = _encode_age_scrypt_header(passphrase, file_key, scrypt_salt, identifier)
+        age_header = _encode_age_scrypt_header(
+            passphrase, file_key, scrypt_salt, identifier, work_factor
+        )
         return cls(file_key=file_key, age_header=age_header, chunk_size=chunk_size)
 
     @property
@@ -1108,23 +1154,31 @@ class AgeDecoder(_Unlocker):
         CHUNK_DATA = auto()
         DONE = auto()
 
-    def __init__(self, passphrase: str, chunk_size: int = CHUNK_SIZE):
+    def __init__(
+        self,
+        passphrase: str,
+        chunk_size: int = CHUNK_SIZE,
+        *,
+        max_work_factor: int = MAX_WORK_FACTOR,
+    ):
         """
         Initialize decoder with passphrase.
 
         Args:
             passphrase: Passphrase for decryption
             chunk_size: Expected chunk size (default 65536)
+            max_work_factor: Highest scrypt work factor to accept (default 22, range 1..30);
+                larger values in the header are rejected before any key derivation.
 
         Raises:
-            ValueError: If chunk_size is invalid
+            ValueError: If chunk_size or max_work_factor is invalid
         """
         if chunk_size < 1 or chunk_size > _MAX_CHUNK_SIZE:
             raise ValueError(f"chunk_size must be 1..{_MAX_CHUNK_SIZE}")
-        super().__init__(passphrase)
+        super().__init__(passphrase, max_work_factor)
 
         self._chunk_size = chunk_size
-        self._accept_header_chunk = False  # AgeAutoDecoder: take size from the header
+        self._chunk_size_is_limit = False  # AgeAutoDecoder: header may use any size <= limit
         self._preset_file_key: bytes | None = None  # tests only: skip stanza unwrapping
         self._state = AgeDecoder._State.HEADER_SCAN
         self._chunk_index = 0
@@ -1145,7 +1199,12 @@ class AgeDecoder(_Unlocker):
                 f"Invalid header identifier: expected '{_AGE_IDENTIFIER}', got '{parsed.base_id}'"
             )
         header_chunk = parsed.params.get("chunk", CHUNK_SIZE)
-        if not self._accept_header_chunk and header_chunk != self._chunk_size:
+        if self._chunk_size_is_limit:
+            if header_chunk > self._chunk_size:
+                raise HeaderParseError(
+                    f"Header chunk size {header_chunk} exceeds decoder limit {self._chunk_size}"
+                )
+        elif header_chunk != self._chunk_size:
             raise HeaderParseError(
                 f"Chunk size mismatch: header={header_chunk}, decoder={self._chunk_size}"
             )
@@ -1155,7 +1214,7 @@ class AgeDecoder(_Unlocker):
             _verify_header_mac(parsed, self._preset_file_key)
             self._file_key = self._preset_file_key
         else:
-            self._pending = _prepare_unlock(parsed)
+            self._pending = _prepare_unlock(parsed, self._max_work_factor)
         self._chunk_size = header_chunk
         self._state = AgeDecoder._State.NONCE
         self._bytes_wanted = 16
@@ -1278,21 +1337,32 @@ class AgeAutoDecoder:
     unlock_pending and unlock() delegate to the inner decoder (see AgeRTDecoder.unlock()).
     """
 
-    def __init__(self, passphrase: str, max_chunk_size: int = CHUNK_SIZE):
+    def __init__(
+        self,
+        passphrase: str,
+        max_chunk_size: int = CHUNK_SIZE,
+        *,
+        max_work_factor: int = MAX_WORK_FACTOR,
+    ):
         """
         Initialize auto-detecting decoder.
 
         Args:
             passphrase: Passphrase for decryption
-            max_chunk_size: Maximum chunk size to accept for age-rt streams (default 65536)
+            max_chunk_size: Maximum chunk size to accept, for both age v1 (chunk=) and age-rt
+                (maxchunk=) streams (default 65536)
+            max_work_factor: Highest scrypt work factor to accept (default 22, range 1..30);
+                larger values in the header are rejected before any key derivation.
 
         Raises:
-            ValueError: If max_chunk_size is invalid
+            ValueError: If max_chunk_size or max_work_factor is invalid
         """
         if max_chunk_size < 1 or max_chunk_size > _MAX_CHUNK_SIZE:
             raise ValueError(f"max_chunk_size must be 1..{_MAX_CHUNK_SIZE}")
+        _check_work_factor(max_work_factor, "max_work_factor")
         self._passphrase = passphrase
         self._max_chunk_size = max_chunk_size
+        self._max_work_factor = max_work_factor
         self._hp = _HeaderParser()
         self._inner: AgeDecoder | AgeRTDecoder | None = None
 
@@ -1333,11 +1403,15 @@ class AgeAutoDecoder:
             return None
         inner: AgeDecoder | AgeRTDecoder
         if parsed.base_id == _AGE_IDENTIFIER:
-            age = AgeDecoder(self._passphrase)
-            age._accept_header_chunk = True
+            age = AgeDecoder(
+                self._passphrase, self._max_chunk_size, max_work_factor=self._max_work_factor
+            )
+            age._chunk_size_is_limit = True
             inner = age
         elif parsed.base_id == _AGE_RT_IDENTIFIER:
-            inner = AgeRTDecoder(self._passphrase, self._max_chunk_size)
+            inner = AgeRTDecoder(
+                self._passphrase, self._max_chunk_size, max_work_factor=self._max_work_factor
+            )
         else:
             raise HeaderParseError(f"Unknown format identifier: {parsed.base_id!r}")
         inner._on_header(parsed)

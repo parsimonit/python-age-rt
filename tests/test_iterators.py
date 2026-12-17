@@ -22,7 +22,9 @@ def test_iter_encode_chunks(passphrase):
 
     # Encode using iter_encode_chunks
     output = io.BytesIO()
-    for wire_chunk in iter_encode_chunks(chunks, AgeRTEncoder.from_passphrase(passphrase)):
+    for wire_chunk in iter_encode_chunks(
+        chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+    ):
         output.write(wire_chunk)
 
     # Decode using factory function
@@ -159,7 +161,7 @@ def test_iter_encode_chunks_with_age_encoder(passphrase, large_chunk):
     """Test iter_encode_chunks with AgeEncoder (standard age v1)."""
     chunks = [large_chunk, large_chunk, b"tail"]
 
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     wire = b"".join(iter_encode_chunks(chunks, encoder))
 
     # Decode
@@ -173,7 +175,7 @@ def test_iter_encode_chunks_with_age_encoder(passphrase, large_chunk):
 def test_iter_decode_chunks_zero_length_non_final(passphrase):
     """Test that zero-byte non-final chunks are handled correctly."""
     # Create encoder and manually encode zero-byte non-final chunk
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
     output.write(encoder.encode_chunk(b"", is_final=False))  # Zero-byte non-final
@@ -187,7 +189,9 @@ def test_iter_decode_chunks_zero_length_non_final(passphrase):
 def test_iter_encode_chunks_age_rt_heartbeat_roundtrip(passphrase):
     """An empty non-final chunk (heartbeat) survives; the end-of-stream marker does not."""
     chunks = [b"a", b"", b"b", b""]
-    wire = b"".join(iter_encode_chunks(chunks, AgeRTEncoder.from_passphrase(passphrase)))
+    wire = b"".join(
+        iter_encode_chunks(chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
+    )
 
     decoded = list(iter_decode_chunks([wire], AgeRTDecoder(passphrase)))
     assert decoded == chunks
@@ -196,8 +200,8 @@ def test_iter_encode_chunks_age_rt_heartbeat_roundtrip(passphrase):
 def test_iter_encode_chunks_empty_payload_decodes_to_nothing(passphrase):
     """An empty payload round-trips to no chunks for both age-rt and age."""
     for encoder, decoder in (
-        (AgeRTEncoder.from_passphrase(passphrase), AgeRTDecoder(passphrase)),
-        (AgeEncoder.from_passphrase(passphrase), AgeDecoder(passphrase)),
+        (AgeRTEncoder.from_passphrase(passphrase, work_factor=10), AgeRTDecoder(passphrase)),
+        (AgeEncoder.from_passphrase(passphrase, work_factor=10), AgeDecoder(passphrase)),
     ):
         wire = b"".join(iter_encode_chunks([], encoder))
         assert list(iter_decode_chunks([wire], decoder)) == []

@@ -1,6 +1,7 @@
-"""WrongPassphraseError, two-phase unlock, and API hygiene."""
+"""Resource limits, WrongPassphraseError, two-phase unlock, and API hygiene."""
 
 import io
+import os
 import subprocess
 import sys
 import textwrap
@@ -31,7 +32,7 @@ RT_ID = "github.com/parsimonit/age-rt-encryption/v0.2"
 SCRYPT_BODY = "A" * 43  # 32 bytes, canonical
 
 
-def scrypt_stanza(work_factor="18", salt=None, body=SCRYPT_BODY) -> str:
+def scrypt_stanza(work_factor="10", salt=None, body=SCRYPT_BODY) -> str:
     salt = _b64_encode(bytes(16)) if salt is None else salt
     return f"-> scrypt {salt} {work_factor}\n{body}\n"
 
@@ -51,6 +52,36 @@ def decode_all(wire: bytes, decoder) -> list[bytes]:
 
 
 # ---------------------------------------------------------------- chunk limits
+
+
+def test_auto_decoder_rejects_oversized_age_chunk_param(no_kdf):
+    """Reproduced bug: chunk=1099511627776 was accepted and bytes_wanted became ~1 TiB."""
+    header = craft_header(scrypt_stanza(), identifier=f"{AGE_ID}?chunk=1099511627776")
+    decoder = AgeAutoDecoder("pw", max_chunk_size=1024)
+    with pytest.raises(HeaderParseError, match="exceeds"):
+        decode_all(header + bytes(16), decoder)
+    assert decoder.bytes_wanted <= 1024 + 16
+
+
+def test_auto_decoder_real_header_chunk_bomb():
+    header = _encode_age_scrypt_header(
+        "pw", os.urandom(16), os.urandom(16), f"{AGE_ID}?chunk=1099511627776", work_factor=10
+    )
+    with pytest.raises(HeaderParseError):
+        decode_all(header + bytes(16), AgeAutoDecoder("pw", max_chunk_size=1024))
+
+
+def test_auto_decoder_applies_limit_to_both_formats():
+    encoder = AgeEncoder.from_passphrase("pw", chunk_size=2048, work_factor=10)
+    wire = encoder.get_header() + encoder.encode_chunk(b"x")
+    assert decode_all(wire, AgeAutoDecoder("pw", max_chunk_size=2048)) == [b"x"]
+    with pytest.raises(HeaderParseError, match="exceeds"):
+        decode_all(wire, AgeAutoDecoder("pw", max_chunk_size=1024))
+    rt = AgeRTEncoder.from_passphrase("pw", max_chunk_size=2048, work_factor=10)
+    wire = rt.get_header() + rt.encode_chunk(b"x", is_final=True)
+    assert decode_all(wire, AgeAutoDecoder("pw", max_chunk_size=2048)) == [b"x"]
+    with pytest.raises(HeaderParseError, match="exceeds"):
+        decode_all(wire, AgeAutoDecoder("pw", max_chunk_size=1024))
 
 
 @pytest.mark.parametrize(
@@ -90,6 +121,64 @@ def test_unknown_identifier_does_not_call_kdf(no_kdf):
     for decoder in (AgeDecoder("pw"), AgeRTDecoder("pw"), AgeAutoDecoder("pw")):
         with pytest.raises(HeaderParseError):
             decode_all(header + bytes(16), decoder)
+
+
+# ---------------------------------------------------------------- work factor
+
+
+@pytest.mark.parametrize("work_factor", [10, 12])
+def test_work_factor_roundtrip(work_factor):
+    rt = AgeRTEncoder.from_passphrase("pw", work_factor=work_factor)
+    assert f" {work_factor}\n".encode() in rt.get_header()
+    wire = rt.get_header() + rt.encode_chunk(b"rt", is_final=True)
+    assert decode_all(wire, AgeRTDecoder("pw")) == [b"rt"]
+    age = AgeEncoder.from_passphrase("pw", work_factor=work_factor)
+    assert f" {work_factor}\n".encode() in age.get_header()
+    wire = age.get_header() + age.encode_chunk(b"age")
+    assert decode_all(wire, AgeDecoder("pw")) == [b"age"]
+    assert decode_all(wire, AgeAutoDecoder("pw")) == [b"age"]
+
+
+def test_max_work_factor_rejects_before_kdf(monkeypatch):
+    wire = AgeRTEncoder.from_passphrase("pw", work_factor=12)
+    data = wire.get_header() + wire.encode_chunk(b"x", is_final=True)
+    calls = []
+    real = age_rt._scrypt_derive
+    monkeypatch.setattr(age_rt, "_scrypt_derive", lambda *a: calls.append(a) or real(*a))
+    for decoder in (
+        AgeRTDecoder("pw", max_work_factor=10),
+        AgeAutoDecoder("pw", max_work_factor=10),
+    ):
+        with pytest.raises(HeaderParseError, match="max_work_factor"):
+            decode_all(data, decoder)
+    assert calls == []
+    assert decode_all(data, AgeRTDecoder("pw", max_work_factor=12)) == [b"x"]
+
+
+def test_work_factor_above_default_max_rejected_without_kdf(no_kdf):
+    header = craft_header(scrypt_stanza("23"))
+    with pytest.raises(HeaderParseError, match="max_work_factor"):
+        decode_all(header, AgeDecoder("pw"))
+    with pytest.raises(HeaderParseError, match="max_work_factor"):
+        decode_all(craft_header(scrypt_stanza("30")), AgeAutoDecoder("pw"))
+
+
+@pytest.mark.parametrize("bad", [0, 31, -1])
+def test_work_factor_arguments_validated(bad):
+    with pytest.raises(ValueError, match="work_factor"):
+        AgeRTEncoder.from_passphrase("pw", work_factor=bad)
+    with pytest.raises(ValueError, match="work_factor"):
+        AgeEncoder.from_passphrase("pw", work_factor=bad)
+    for cls in (AgeRTDecoder, AgeDecoder, AgeAutoDecoder):
+        with pytest.raises(ValueError, match="max_work_factor"):
+            cls("pw", max_work_factor=bad)
+
+
+def test_work_factor_is_keyword_only():
+    with pytest.raises(TypeError):
+        AgeRTEncoder.from_passphrase("pw", CHUNK_SIZE, 10)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        AgeRTDecoder("pw", CHUNK_SIZE, 10)  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -142,9 +231,9 @@ def test_wrong_passphrase_error_hierarchy():
 
 
 def test_wrong_passphrase_all_decoders():
-    rt = AgeRTEncoder.from_passphrase("right")
+    rt = AgeRTEncoder.from_passphrase("right", work_factor=10)
     rt_wire = rt.get_header() + rt.encode_chunk(b"x", is_final=True)
-    age = AgeEncoder.from_passphrase("right")
+    age = AgeEncoder.from_passphrase("right", work_factor=10)
     age_wire = age.get_header() + age.encode_chunk(b"x")
     for wire, decoder in (
         (rt_wire, AgeRTDecoder("wrong")),
@@ -167,7 +256,7 @@ def test_header_without_scrypt_stanza_is_wrong_passphrase(stanza_type, decoder_c
 
 
 def test_wrong_header_mac_with_right_passphrase_is_header_error():
-    header = _encode_age_scrypt_header("pw", FILE_KEY, bytes(16), AGE_ID)
+    header = _encode_age_scrypt_header("pw", FILE_KEY, bytes(16), AGE_ID, work_factor=10)
     tampered = header.replace(b"\n-> scrypt", b"\n-> scrypt", 1)
     # Flip one MAC character (keeping canonical base64: change a middle character)
     idx = len(tampered) - 20
@@ -191,7 +280,7 @@ def test_wrong_header_mac_with_right_passphrase_is_header_error():
     ],
 )
 def test_unlock_sequence(encoder_cls, decoder_cls, kind):
-    encoder = encoder_cls.from_passphrase("pw")
+    encoder = encoder_cls.from_passphrase("pw", work_factor=10)
     tail = (
         encoder.encode_chunk(b"data", is_final=True)
         if kind == "rt"
@@ -220,7 +309,7 @@ def test_unlock_sequence(encoder_cls, decoder_cls, kind):
 @pytest.mark.parametrize("decoder_cls", [AgeRTDecoder, AgeDecoder, AgeAutoDecoder])
 def test_feed_auto_unlocks_and_wrong_passphrase_surfaces_at_next_feed(decoder_cls):
     kind_rt = decoder_cls is AgeRTDecoder
-    encoder = (AgeRTEncoder if kind_rt else AgeEncoder).from_passphrase("pw")
+    encoder = (AgeRTEncoder if kind_rt else AgeEncoder).from_passphrase("pw", work_factor=10)
     wire = encoder.get_header()
     header_len = len(wire) - 16
 
@@ -250,7 +339,7 @@ def test_unlock_pending_for_standard_decoder_protocol_shape():
 
 
 def test_encoder_constructors_are_keyword_only():
-    header = _encode_age_scrypt_header("pw", FILE_KEY, bytes(16), RT_ID)
+    header = _encode_age_scrypt_header("pw", FILE_KEY, bytes(16), RT_ID, work_factor=10)
     with pytest.raises(TypeError):
         AgeRTEncoder(FILE_KEY, header, CHUNK_SIZE)  # type: ignore[misc]
     with pytest.raises(TypeError):
@@ -261,7 +350,7 @@ def test_encoder_constructors_are_keyword_only():
 
 
 def test_decode_bytes_rejects_trailing_data():
-    wire = age_rt.encode_bytes([b"a", b"b"], AgeRTEncoder.from_passphrase("pw"))
+    wire = age_rt.encode_bytes([b"a", b"b"], AgeRTEncoder.from_passphrase("pw", work_factor=10))
     assert list(age_rt.decode_bytes(wire, AgeRTDecoder("pw"))) == [b"a", b"b"]
     with pytest.raises(DecodeError, match="trailing data"):
         list(age_rt.decode_bytes(wire + b"x", AgeRTDecoder("pw")))
@@ -281,10 +370,10 @@ def test_roundtrip_under_python_dash_O():
     code = textwrap.dedent(
         """
         from age_rt import *
-        rt = AgeRTEncoder.from_passphrase("pw")
+        rt = AgeRTEncoder.from_passphrase("pw", work_factor=10)
         data = encode_bytes([b"one", b"two"], rt)
         assert list(decode_bytes(data, AgeAutoDecoder("pw"))) == [b"one", b"two"]
-        age = AgeEncoder.from_passphrase("pw")
+        age = AgeEncoder.from_passphrase("pw", work_factor=10)
         data = encode_bytes([b"abc"], age)
         assert b"".join(decode_bytes(data, AgeAutoDecoder("pw"))) == b"abc"
         try:
@@ -299,3 +388,34 @@ def test_roundtrip_under_python_dash_O():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+# ---------------------------------------------------------------- default work factor 18
+
+FIXED_HEADER = (
+    b"age-encryption.org/v1\n"
+    b"-> scrypt AAAAAAAAAAAAAAAAAAAAAA 18\n"
+    b"Ef5k1nUs2sKIl4/BEClzhP6YnSJdXP4zVEI8kFS1b0k\n"
+    b"--- mA4n9D8xOsPCYIu3muR/yaQoQK5+eL8paHdWbJMJ0R8\n"
+)
+
+
+def test_default_work_factor_matches_fixed_vector():
+    """Fixed expectation at the default work factor 18 (what age-compatible tools produce)."""
+    assert age_rt.WORK_FACTOR == 18
+    assert age_rt.MAX_WORK_FACTOR == 22
+    header = _encode_age_scrypt_header("correct-horse-battery-staple", FILE_KEY, bytes(16), AGE_ID)
+    assert header == FIXED_HEADER
+
+    decoder = AgeDecoder("correct-horse-battery-staple")
+    for byte in FIXED_HEADER:
+        decoder.feed(bytes([byte]))
+    decoder.unlock()
+    assert decoder._file_key == FILE_KEY
+
+
+def test_default_work_factor_roundtrip():
+    encoder = AgeEncoder.from_passphrase("pw")
+    assert b" 18\n" in encoder.get_header()
+    wire = encoder.get_header() + encoder.encode_chunk(b"interop")
+    assert decode_all(wire, AgeAutoDecoder("pw")) == [b"interop"]

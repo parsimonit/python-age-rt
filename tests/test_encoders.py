@@ -15,7 +15,9 @@ def test_age_rt_encoder_custom_max_chunk_size(passphrase):
     """AgeRTEncoder with custom max_chunk_size validates and encodes correctly."""
     max_chunk_size = 8192  # 8 KiB
 
-    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size)
+    encoder = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=max_chunk_size, work_factor=10
+    )
 
     # Chunk within limit should work
     small_chunk = b"a" * 4096
@@ -23,11 +25,15 @@ def test_age_rt_encoder_custom_max_chunk_size(passphrase):
 
     # Chunk at limit should work
     max_chunk = b"b" * max_chunk_size
-    encoder_2 = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size)
+    encoder_2 = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=max_chunk_size, work_factor=10
+    )
     encoder_2.encode_chunk(max_chunk, is_final=False)
 
     # Chunk exceeding limit should fail
-    encoder_3 = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size)
+    encoder_3 = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=max_chunk_size, work_factor=10
+    )
     with pytest.raises(ValueError, match="Chunk too large"):
         encoder_3.encode_chunk(b"c" * (max_chunk_size + 1), is_final=False)
 
@@ -40,7 +46,7 @@ def test_age_encoder_custom_chunk_size(passphrase):
     # Encode with custom chunk size
     from age_rt import AgeDecoder, HeaderParseError, iter_decode_callable, iter_encode_chunks
 
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size, work_factor=10)
     chunks = [plaintext[i : i + chunk_size] for i in range(0, len(plaintext), chunk_size)]
     wire = b"".join(iter_encode_chunks(chunks, encoder))
 
@@ -62,7 +68,7 @@ def test_chunk_size_validation():
     # Invalid chunk sizes
     for invalid_size in [0, -1, 16 * 1024 * 1024 + 1]:
         with pytest.raises(ValueError):
-            AgeEncoder.from_passphrase(passphrase, chunk_size=invalid_size)
+            AgeEncoder.from_passphrase(passphrase, chunk_size=invalid_size, work_factor=10)
 
         with pytest.raises(ValueError):
             from age_rt import AgeDecoder
@@ -70,7 +76,7 @@ def test_chunk_size_validation():
             AgeDecoder(passphrase, chunk_size=invalid_size)
 
         with pytest.raises(ValueError):
-            AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=invalid_size)
+            AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=invalid_size, work_factor=10)
 
         with pytest.raises(ValueError):
             from age_rt import AgeRTDecoder
@@ -79,11 +85,11 @@ def test_chunk_size_validation():
 
     # Valid boundary cases
     for valid_size in [1, 65536, 16 * 1024 * 1024]:
-        AgeEncoder.from_passphrase(passphrase, chunk_size=valid_size)
+        AgeEncoder.from_passphrase(passphrase, chunk_size=valid_size, work_factor=10)
         from age_rt import AgeDecoder
 
         AgeDecoder(passphrase, chunk_size=valid_size)
-        AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=valid_size)
+        AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=valid_size, work_factor=10)
         from age_rt import AgeRTDecoder
 
         AgeRTDecoder(passphrase, max_chunk_size=valid_size)
@@ -92,7 +98,7 @@ def test_chunk_size_validation():
 def test_encoder_finalization(passphrase):
     """Test that encoding after finalization raises an error."""
     # Test AgeRTEncoder
-    encoder_rt = AgeRTEncoder.from_passphrase(passphrase)
+    encoder_rt = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     encoder_rt.encode_chunk(b"test", is_final=True)
     assert encoder_rt.finalized
 
@@ -100,7 +106,7 @@ def test_encoder_finalization(passphrase):
         encoder_rt.encode_chunk(b"more data", is_final=False)
 
     # Test AgeEncoder
-    encoder_age = AgeEncoder.from_passphrase(passphrase)
+    encoder_age = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     encoder_age.encode_chunk(b"test", is_final=True)
     assert encoder_age.finalized
 
@@ -114,7 +120,7 @@ def test_encoder_large_payload(passphrase):
     large_payload = b"x" * (2 * 1024 * 1024)
 
     # Test AgeEncoder
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     from age_rt import AgeDecoder, iter_decode_callable, iter_encode_chunks
 
     chunks = [large_payload[i : i + CHUNK_SIZE] for i in range(0, len(large_payload), CHUNK_SIZE)]
@@ -126,7 +132,7 @@ def test_encoder_large_payload(passphrase):
     assert recovered == large_payload
 
     # Test AgeRTEncoder with variable chunks
-    encoder_rt = AgeRTEncoder.from_passphrase(passphrase)
+    encoder_rt = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     # Use varied chunk sizes
     rt_chunks = [large_payload[i : i + 50000] for i in range(0, len(large_payload), 50000)]
     wire_rt = b"".join(iter_encode_chunks(rt_chunks, encoder_rt))
@@ -142,7 +148,7 @@ def test_encoder_chunk_at_exact_boundary(passphrase):
     """Test encoding chunk at exact max_chunk_size boundary."""
     max_size = 8192
 
-    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_size)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_size, work_factor=10)
     # Chunk exactly at boundary should work
     exact_chunk = b"z" * max_size
     wire = encoder.encode_chunk(exact_chunk, is_final=True)
@@ -169,7 +175,7 @@ _TAG = 16
 
 def _encode_age_pushed(passphrase, pushes, chunk_size=_SMALL):
     """Push (plaintext, is_final) pairs; return (header, body, per-call outputs)."""
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size, work_factor=10)
     outputs = [encoder.encode_chunk(p, f) for p, f in pushes]
     return encoder.get_header(), b"".join(outputs), outputs
 
@@ -228,7 +234,7 @@ def test_age_encoder_output_is_deferred_by_one_chunk(passphrase):
 
 
 def test_age_encoder_empty_final_after_chunk_finalizes(passphrase):
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     encoder.encode_chunk(b"x" * _SMALL)
     assert not encoder.finalized
     encoder.encode_chunk(b"")
@@ -238,7 +244,7 @@ def test_age_encoder_empty_final_after_chunk_finalizes(passphrase):
 
 
 def test_age_encoder_validation_does_not_change_state(passphrase):
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     encoder.encode_chunk(b"x" * _SMALL)
     with pytest.raises(ValueError):
         encoder.encode_chunk(b"short", is_final=False)
@@ -253,7 +259,7 @@ def test_age_iter_encode_chunks_multiple_of_chunk_size(passphrase):
     from age_rt import encode_bytes
 
     for n in (1, 2):
-        encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+        encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
         chunks = [bytes([i + 1]) * _SMALL for i in range(n)]
         wire = encode_bytes(chunks, encoder)
         body = wire[len(encoder.get_header()) :]
@@ -261,12 +267,12 @@ def test_age_iter_encode_chunks_multiple_of_chunk_size(passphrase):
         assert _decode_age(passphrase, encoder.get_header(), body) == chunks
 
     # Empty input stream: the one case where an empty chunk is valid
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     wire = encode_bytes([], encoder)
     assert len(wire) - len(encoder.get_header()) == _TAG
 
     # A trailing empty input chunk is just the terminator
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     wire = encode_bytes([b"x" * _SMALL, b""], encoder)
     assert len(wire) - len(encoder.get_header()) == _SMALL + _TAG
 
@@ -274,7 +280,7 @@ def test_age_iter_encode_chunks_multiple_of_chunk_size(passphrase):
 def test_age_encoder_copies_reused_buffer(passphrase):
     """A held-back chunk must not alias a caller buffer that is overwritten afterwards."""
     buf = bytearray(_SMALL)
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     outputs = []
     for fill in (b"A", b"B"):
         buf[:] = fill * _SMALL
@@ -287,7 +293,7 @@ def test_age_encoder_copies_reused_buffer(passphrase):
 
 
 def test_age_encoder_failed_finalize_leaves_state_intact(passphrase):
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=_SMALL, work_factor=10)
     encoder.encode_chunk(b"x" * _SMALL)
     with pytest.raises(TypeError):
         encoder.encode_chunk("abc")  # type: ignore[arg-type]

@@ -50,7 +50,7 @@ def multi_chunk_payload(large_chunk):
 
 def age_encode(plaintext: bytes, passphrase: str) -> bytes:
     """Helper: encode arbitrary-length plaintext with AgeEncoder."""
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     out = [encoder.get_header()]
     offset = 0
     while offset + CHUNK_SIZE <= len(plaintext):
@@ -65,7 +65,7 @@ def age_rt_encode(chunks: list[bytes], passphrase: str) -> bytes:
     """Helper: encode chunks with AgeRTEncoder."""
     from age_rt import iter_encode_chunks
 
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     return b"".join(iter_encode_chunks(chunks, encoder))
 
 

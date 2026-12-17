@@ -228,8 +228,8 @@ The error contract:
 
 - Anything derived from **stream content** raises an `AgeRTError` subclass (`DecodeError` and its
   children). Malformed or hostile input never leaks `ValueError`, `struct.error` or similar.
-- `ValueError` / `TypeError` are only for **invalid arguments** (a bad `max_chunk_size`, a
-  wrong-sized chunk passed to an encoder).
+- `ValueError` / `TypeError` are only for **invalid arguments** (a bad `max_chunk_size`,
+  `work_factor` outside 1..30, a wrong-sized chunk passed to an encoder).
 - `RuntimeError` is only for **API misuse** (encoding after the stream was finalized).
 
 `WrongPassphraseError` is raised when no recipient stanza can be unlocked with the passphrase: the
@@ -247,6 +247,16 @@ the age-rt identifier (positive integer, ASCII digits, no leading zeros; unknown
 rejected). This extension is opt-in, for tests and implementations that know what they do. It
 deliberately changes the header identifier so that standard age implementations reject the file
 instead of misreading it. Keep the default 65536 for interoperable files.
+
+### Resource limits
+
+Decoders refuse work before doing it. Everything below is checked on the parsed header, *before* any
+scrypt derivation, and raises `HeaderParseError`:
+
+- scrypt work factor above `max_work_factor` (default 22, matching age; the encoders write 18).
+  A hostile header could otherwise demand gigabytes of memory per attempt.
+- chunk size parameters above `max_chunk_size` (applies to age v1 `chunk=` and age-rt `maxchunk=`).
+- malformed scrypt stanzas (salt not 16 bytes, bad work factor encoding, wrong body size).
 
 ### Async and scrypt cost
 
@@ -418,10 +428,12 @@ For advanced use cases requiring fine-grained control.
 #### AgeRTEncoder
 
 ```python
-AgeRTEncoder.from_passphrase(passphrase: str, max_chunk_size: int = 65536) -> AgeRTEncoder
+AgeRTEncoder.from_passphrase(passphrase: str, max_chunk_size: int = 65536, *, work_factor: int = 18) -> AgeRTEncoder
 ```
 
 Create an age-rt encoder. Generates a random 16-byte file key and scrypt salt internally. Blocks for ~0.5 s at the default work factor (see [Async and scrypt cost](#async-and-scrypt-cost)).
+
+`work_factor` is the scrypt cost, `N = 2**work_factor` (1..30, default 18 as in age); decoders reject values above their `max_work_factor` (default 22). `ValueError` outside 1..30.
 
 ⚠️ **Non-standard `max_chunk_size` values (other than 65536) are an opt-in for tests and for implementations that know what they do.** The value goes into the header identifier (`...?maxchunk=N`), which deliberately changes it so that standard age implementations reject the file instead of misreading it. Keep the default 65536 for interoperable files.
 
@@ -440,10 +452,10 @@ finalized: bool              # True once the final chunk has been emitted
 #### AgeEncoder
 
 ```python
-AgeEncoder.from_passphrase(passphrase: str, chunk_size: int = 65536) -> AgeEncoder
+AgeEncoder.from_passphrase(passphrase: str, chunk_size: int = 65536, *, work_factor: int = 18) -> AgeEncoder
 ```
 
-Create a standard age v1 encoder. Uses a fixed 16-byte file key and fixed chunk size.
+Create a standard age v1 encoder. Uses a fixed 16-byte file key and fixed chunk size. `work_factor` as for `AgeRTEncoder`.
 
 ⚠️ **Non-standard `chunk_size` values (other than 65536) are an opt-in for tests and for implementations that know what they do.** The value goes into the header identifier (`age-encryption.org/v1?chunk=N`), which deliberately changes it so that standard age implementations reject the file instead of misreading it. Keep the default 65536 for interoperable files.
 
@@ -460,10 +472,10 @@ Create a standard age v1 encoder. Uses a fixed 16-byte file key and fixed chunk 
 #### AgeRTDecoder
 
 ```python
-AgeRTDecoder(passphrase: str, max_chunk_size: int = 65536)
+AgeRTDecoder(passphrase: str, max_chunk_size: int = 65536, *, max_work_factor: int = 22)
 ```
 
-Stateful push-based decoder for age-rt v0.2 streams.
+Stateful push-based decoder for age-rt v0.2 streams. `max_work_factor` (1..30) is the highest scrypt work factor accepted; larger values in a header raise `HeaderParseError` before any key derivation.
 
 ⚠️ **The `max_chunk_size` parameter is an opt-in for tests and implementations that know what they do.** Use the default (65536) for standard age-rt streams.
 
@@ -495,7 +507,7 @@ while (wanted := decoder.bytes_wanted) and (data := source.read(wanted)):
 #### AgeDecoder
 
 ```python
-AgeDecoder(passphrase: str, chunk_size: int = 65536)
+AgeDecoder(passphrase: str, chunk_size: int = 65536, *, max_work_factor: int = 22)
 ```
 
 Stateful push-based decoder for standard age v1 streams. Identical interface to `AgeRTDecoder`. During the data phase `bytes_wanted` is `chunk_size + 16`; a short read signals the final chunk. The decoder is strict about age v1.1.0: an empty final chunk after a non-empty payload raises `DecodeError`. Streams written through the iterators by age-rt ≤ 0.2.2 whose non-empty payload is a multiple of `chunk_size` carry such a chunk and are rejected, as they are by current age and rage. To read such old files, use age-rt 0.2.2 or age v1.0.0.
@@ -507,10 +519,10 @@ Stateful push-based decoder for standard age v1 streams. Identical interface to 
 #### AgeAutoDecoder
 
 ```python
-AgeAutoDecoder(passphrase: str, max_chunk_size: int = 65536)
+AgeAutoDecoder(passphrase: str, max_chunk_size: int = 65536, *, max_work_factor: int = 22)
 ```
 
-Auto-detecting decoder. Reads the header byte-by-byte, detects the format identifier, then delegates all payload decoding to an inner `AgeDecoder` (age v1) or `AgeRTDecoder` (age-rt). Raises `HeaderParseError` if the identifier is unknown. `unlock_pending` / `unlock()` delegate to the inner decoder.
+Auto-detecting decoder. Reads the header byte-by-byte, detects the format identifier, then delegates all payload decoding to an inner `AgeDecoder` (age v1) or `AgeRTDecoder` (age-rt). Raises `HeaderParseError` if the identifier is unknown. `max_chunk_size` applies to both formats (age v1 `chunk=` and age-rt `maxchunk=`); `unlock_pending` / `unlock()` delegate to the inner decoder.
 
 Identical `bytes_wanted` / `is_done()` / `feed()` interface — drop-in replacement for either decoder in any iterator function.
 

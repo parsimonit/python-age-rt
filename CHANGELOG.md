@@ -17,6 +17,9 @@ maintainers.
   helpers.
 - `unlock_pending` and `unlock()` on decoders plus `run_sync` on the async decode iterators,
   allowing header unlock work to run off the event loop.
+- Resource limits on decoders, checked before scrypt runs: `max_work_factor` caps header scrypt
+  cost, and `max_chunk_size` applies to both age v1 and age-rt headers. Encoders accept keyword-only
+  `work_factor` (default 18); `WORK_FACTOR` and `MAX_WORK_FACTOR` are public.
 
 ### Changed
 

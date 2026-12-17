@@ -27,7 +27,7 @@ async def async_chunk_source(chunks):
 @pytest.mark.asyncio
 async def test_aiter_encode_chunks_age_rt(passphrase, sample_chunks):
     """Test aiter_encode_chunks with age-rt format."""
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
 
     wire_chunks = []
     async for wire_chunk in aiter_encode_chunks(async_chunk_source(sample_chunks), encoder):
@@ -47,7 +47,7 @@ async def test_aiter_encode_chunks_age_rt(passphrase, sample_chunks):
 @pytest.mark.asyncio
 async def test_aiter_encode_chunks_age_v1(passphrase, large_chunk):
     """Test aiter_encode_chunks with age v1 format."""
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     chunks = [large_chunk, b"tail"]
 
     wire_chunks = []
@@ -204,7 +204,7 @@ async def test_aiter_encode_chunks_age_full_last_chunk_has_no_empty_chunk(passph
     """A payload that is a multiple of chunk_size must not get a trailing empty chunk."""
     chunk_size = 16
     chunks = [b"a" * chunk_size, b"b" * chunk_size]
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size, work_factor=10)
 
     wire_chunks = [w async for w in aiter_encode_chunks(async_chunk_source(chunks), encoder)]
 
@@ -222,7 +222,7 @@ async def test_aiter_encode_chunks_age_full_last_chunk_has_no_empty_chunk(passph
 async def test_aiter_encode_chunks_age_rt_heartbeat_roundtrip(passphrase):
     """Async: an empty non-final chunk (heartbeat) survives; the end-of-stream marker does not."""
     chunks = [b"a", b"", b"b", b""]
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     wire = b"".join([w async for w in aiter_encode_chunks(async_chunk_source(chunks), encoder)])
 
     decoded = [
@@ -237,9 +237,15 @@ async def test_aiter_encode_chunks_age_rt_heartbeat_roundtrip(passphrase):
 async def test_run_sync_fake_records_unlock(passphrase, decoder_cls):
     """run_sync is awaited with decoder.unlock exactly once, before the unlock would run inline."""
     if decoder_cls is AgeRTDecoder:
-        wire = b"".join(iter_encode_chunks([b"a", b"b"], AgeRTEncoder.from_passphrase(passphrase)))
+        wire = b"".join(
+            iter_encode_chunks(
+                [b"a", b"b"], AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+            )
+        )
     else:
-        wire = b"".join(iter_encode_chunks([b"ab"], AgeEncoder.from_passphrase(passphrase)))
+        wire = b"".join(
+            iter_encode_chunks([b"ab"], AgeEncoder.from_passphrase(passphrase, work_factor=10))
+        )
     decoder = decoder_cls(passphrase)
     calls = []
 
@@ -270,7 +276,7 @@ async def test_run_sync_fake_records_unlock(passphrase, decoder_cls):
 
 @pytest.mark.asyncio
 async def test_run_sync_asyncio_to_thread(passphrase, sample_chunks):
-    enc = await asyncio.to_thread(AgeRTEncoder.from_passphrase, passphrase)
+    enc = await asyncio.to_thread(AgeRTEncoder.from_passphrase, passphrase, work_factor=10)
     wire = b"".join([c async for c in aiter_encode_chunks(async_chunk_source(sample_chunks), enc)])
     out = [
         c
@@ -283,7 +289,9 @@ async def test_run_sync_asyncio_to_thread(passphrase, sample_chunks):
 
 @pytest.mark.asyncio
 async def test_run_sync_propagates_wrong_passphrase(passphrase):
-    wire = b"".join(iter_encode_chunks([b"a"], AgeRTEncoder.from_passphrase(passphrase)))
+    wire = b"".join(
+        iter_encode_chunks([b"a"], AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
+    )
     with pytest.raises(WrongPassphraseError):
         async for _ in aiter_decode_chunks(
             async_chunk_source([wire]), AgeRTDecoder("nope"), run_sync=asyncio.to_thread
@@ -293,7 +301,9 @@ async def test_run_sync_propagates_wrong_passphrase(passphrase):
 
 @pytest.mark.asyncio
 async def test_without_run_sync_still_decodes(passphrase, sample_chunks):
-    wire = b"".join(iter_encode_chunks(sample_chunks, AgeRTEncoder.from_passphrase(passphrase)))
+    wire = b"".join(
+        iter_encode_chunks(sample_chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10))
+    )
     out = [
         c async for c in aiter_decode_chunks(async_chunk_source([wire]), AgeRTDecoder(passphrase))
     ]

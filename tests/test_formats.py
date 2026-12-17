@@ -41,20 +41,24 @@ def test_age_rejects_age_rt_wire(passphrase):
 def test_identifier_with_parameters(passphrase):
     """Test that non-standard chunk sizes modify the identifier."""
     # Standard sizes should not modify identifier
-    encoder_std = AgeEncoder.from_passphrase(passphrase, chunk_size=CHUNK_SIZE)
+    encoder_std = AgeEncoder.from_passphrase(passphrase, chunk_size=CHUNK_SIZE, work_factor=10)
     header_std = encoder_std.get_header().split(b"\n")[0].decode("utf-8")
     assert header_std == _AGE_IDENTIFIER
 
-    encoder_rt_std = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=CHUNK_SIZE)
+    encoder_rt_std = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=CHUNK_SIZE, work_factor=10
+    )
     header_rt_std = encoder_rt_std.get_header().split(b"\n")[0].decode("utf-8")
     assert header_rt_std == _AGE_RT_IDENTIFIER
 
     # Custom sizes should add parameters
-    encoder_custom = AgeEncoder.from_passphrase(passphrase, chunk_size=32768)
+    encoder_custom = AgeEncoder.from_passphrase(passphrase, chunk_size=32768, work_factor=10)
     header_custom = encoder_custom.get_header().split(b"\n")[0].decode("utf-8")
     assert "?chunk=32768" in header_custom
 
-    encoder_rt_custom = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=8192)
+    encoder_rt_custom = AgeRTEncoder.from_passphrase(
+        passphrase, max_chunk_size=8192, work_factor=10
+    )
     header_rt_custom = encoder_rt_custom.get_header().split(b"\n")[0].decode("utf-8")
     assert "?maxchunk=8192" in header_rt_custom
 
@@ -100,7 +104,7 @@ def test_roundtrip_with_custom_identifiers(passphrase):
     """Test that custom chunk sizes roundtrip correctly."""
     # Age with custom chunk size
     custom_chunk_size = 32768
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=custom_chunk_size)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=custom_chunk_size, work_factor=10)
     plaintext = b"x" * (custom_chunk_size * 2 + 100)
     chunks = [
         plaintext[i : i + custom_chunk_size] for i in range(0, len(plaintext), custom_chunk_size)
@@ -114,7 +118,7 @@ def test_roundtrip_with_custom_identifiers(passphrase):
 
     # Age-RT with custom max chunk size
     custom_max = 8192
-    encoder_rt = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=custom_max)
+    encoder_rt = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=custom_max, work_factor=10)
     rt_chunks = [b"chunk1", b"chunk2"]
     wire_rt = b"".join(iter_encode_chunks(rt_chunks, encoder_rt))
 

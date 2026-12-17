@@ -23,7 +23,7 @@ from age_rt import (
 def test_basic_encryption_decryption(passphrase, sample_chunks):
     """Test basic encryption and decryption."""
     # Encode
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
     for i, chunk in enumerate(sample_chunks):
@@ -40,7 +40,7 @@ def test_basic_encryption_decryption(passphrase, sample_chunks):
 def test_wrong_passphrase(passphrase, passphrase_wrong):
     """Test wrong passphrase detection."""
     # Encode
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
     output.write(encoder.encode_chunk(b"Secret", is_final=True))
@@ -56,7 +56,7 @@ def test_truncation_detection(passphrase):
     chunks = [b"Data1", b"Data2", b"Data3"]
 
     # Encode
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
     for chunk in chunks:
@@ -71,7 +71,7 @@ def test_truncation_detection(passphrase):
 def test_empty_chunk(passphrase):
     """Test empty chunk handling."""
     # Encode with empty final chunk
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     output = io.BytesIO()
     output.write(encoder.get_header())
     output.write(encoder.encode_chunk(b"Data", is_final=False))
@@ -88,7 +88,9 @@ def test_stateful_decoder(passphrase, sample_chunks):
     """Test stateful decoder with explicit feed/decode."""
     # Encode
     output = io.BytesIO()
-    for wire_chunk in iter_encode_chunks(sample_chunks, AgeRTEncoder.from_passphrase(passphrase)):
+    for wire_chunk in iter_encode_chunks(
+        sample_chunks, AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
+    ):
         output.write(wire_chunk)
 
     # Decode using stateful decoder
@@ -122,7 +124,7 @@ def test_age_roundtrip_small(passphrase):
 def test_age_roundtrip_multi_chunk(passphrase, multi_chunk_payload, large_chunk):
     """AgeEncoder/AgeDecoder: two full CHUNK_SIZE chunks + short final."""
     # iter_encode_chunks with auto-detect: full chunks are non-final, short tail is final
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     wire = b"".join(iter_encode_chunks([large_chunk, large_chunk, b"tail"], encoder))
     recovered_chunks = list(iter_decode_callable(io.BytesIO(wire).read, AgeDecoder(passphrase)))
     # Auto-detect: two full (non-final) + one short (final), no extra empty chunk
@@ -145,7 +147,7 @@ def test_age_wrong_passphrase(passphrase, passphrase_wrong):
 def test_age_rt_decoder_validates_header_maxchunk(passphrase):
     """AgeRTDecoder validates header maxchunk against decoder limit."""
     # Encoder with 8 KiB max
-    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=8192)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=8192, work_factor=10)
     wire = b"".join(iter_encode_chunks([b"test"], encoder))
 
     # Decoder with higher limit should accept
@@ -170,7 +172,7 @@ def test_age_auto_decoder_age_v1(passphrase):
 
 def test_age_auto_decoder_age_rt(passphrase, sample_chunks):
     """AgeAutoDecoder: auto-detects and decodes age-rt wire format."""
-    encoder = AgeRTEncoder.from_passphrase(passphrase)
+    encoder = AgeRTEncoder.from_passphrase(passphrase, work_factor=10)
     wire = b"".join(iter_encode_chunks(sample_chunks, encoder))
     recovered = list(iter_decode_callable(io.BytesIO(wire).read, AgeAutoDecoder(passphrase)))
     assert recovered == sample_chunks
@@ -183,7 +185,7 @@ def test_age_auto_decoder_unknown_identifier(passphrase):
     from age_rt import _encode_age_scrypt_header
 
     wire = _encode_age_scrypt_header(
-        passphrase, os.urandom(16), os.urandom(16), "unknown.example/v1"
+        passphrase, os.urandom(16), os.urandom(16), "unknown.example/v1", work_factor=10
     )
 
     with pytest.raises(HeaderParseError, match="Unknown format identifier"):
@@ -235,7 +237,7 @@ def _legacy_age_stream_with_empty_final(passphrase, chunk_size=16):
     """Non-canonical stream as written by age-rt <= v0.2.2 (and age < v1.1.0): full chunk
     followed by an empty final chunk. The encoder can no longer produce it, so build it from
     the encoder's private chunk primitive."""
-    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size)
+    encoder = AgeEncoder.from_passphrase(passphrase, chunk_size=chunk_size, work_factor=10)
     body = encoder._emit(b"x" * chunk_size, False) + encoder._emit(b"", True)
     return encoder.get_header() + body
 
@@ -253,14 +255,14 @@ def test_age_auto_decoder_rejects_empty_final_chunk_after_payload(passphrase):
     from age_rt import CHUNK_SIZE, DecodeError
 
     # Standard chunk size, so the stream carries the plain age identifier
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     wire = encoder.get_header() + encoder._emit(b"x" * CHUNK_SIZE, False) + encoder._emit(b"", True)
     with pytest.raises(DecodeError, match="empty final chunk"):
         list(iter_decode_callable(io.BytesIO(wire).read, AgeAutoDecoder(passphrase)))
 
 
 def test_age_decoder_accepts_sole_empty_chunk(passphrase):
-    encoder = AgeEncoder.from_passphrase(passphrase)
+    encoder = AgeEncoder.from_passphrase(passphrase, work_factor=10)
     wire = encoder.get_header() + encoder.encode_chunk(b"", is_final=True)
     # A sole empty chunk is the marker of an empty payload, not a message
     assert list(iter_decode_callable(io.BytesIO(wire).read, AgeDecoder(passphrase))) == []
