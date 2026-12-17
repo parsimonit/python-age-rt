@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases before 1.0 may contain breaking
 changes in minor and patch versions.
 
+Keep entries concise: one bullet per user- or maintainer-visible change, grouped under the usual
+headings, with compatibility breaks marked **Breaking:**. Put rationale in the commit message, not
+here, and omit internal refactors, bookkeeping, and CI plumbing unless they affect users or
+maintainers.
+
 ## [Unreleased]
 
 ## [0.3.0] - 2026-11-04

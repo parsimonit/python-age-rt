@@ -52,4 +52,5 @@ Changelog entries are optional while work is in progress. When preparing
 a candidate for trunk, update `CHANGELOG.md` under `[Unreleased]` for
 notable changes in the final candidate. Treat any draft entries as notes:
 revise or omit them to match what will land. Include the changelog update
-with the change it describes so both are reviewed together.
+with the change it describes so both are reviewed together. Follow the entry
+style guide in the `CHANGELOG.md` header.
