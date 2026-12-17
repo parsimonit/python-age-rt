@@ -201,8 +201,9 @@ for i, chunk in enumerate(plaintext_chunks):
 from age_rt import (
     AgeRTError,                    # Base exception
     DecodeError,                   # Base for all decode errors
-    HeaderParseError,              # Invalid age header format or unknown identifier
-    ChunkAuthenticationError,      # Authentication failed (wrong passphrase/corruption)
+    HeaderParseError,              # Invalid age header, unknown identifier, limit exceeded
+    WrongPassphraseError,          # Wrong passphrase, or no passphrase recipient in the header
+    ChunkAuthenticationError,      # A payload chunk failed authentication (corruption)
     StreamTruncatedError,          # Stream ended without final chunk (factory-level)
     InsufficientDataError,         # Decoder received wrong amount in feed() (low-level)
 )
@@ -211,13 +212,72 @@ try:
     with open("encrypted.age-rt", "rb") as f:
         for chunk in decode_file(f, AgeRTDecoder(passphrase)):
             process(chunk)
+except WrongPassphraseError:
+    print("Wrong passphrase (or the file has no passphrase recipient)")
 except ChunkAuthenticationError:
-    print("Wrong passphrase or corrupted data")
+    print("Corrupted data")
 except StreamTruncatedError:
     print("Stream was truncated")
 except HeaderParseError:
     print("Invalid or unrecognized age header")
 ```
+
+### Error handling
+
+The error contract:
+
+- Anything derived from **stream content** raises an `AgeRTError` subclass (`DecodeError` and its
+  children). Malformed or hostile input never leaks `ValueError`, `struct.error` or similar.
+- `ValueError` / `TypeError` are only for **invalid arguments** (a bad `max_chunk_size`, a
+  wrong-sized chunk passed to an encoder).
+- `RuntimeError` is only for **API misuse** (encoding after the stream was finalized).
+
+`WrongPassphraseError` is raised when no recipient stanza can be unlocked with the passphrase: the
+key unwrap fails, or the header has no `scrypt` stanza at all (e.g. a file for another recipient
+type). The two cannot be told apart. It is a sibling of `ChunkAuthenticationError`, which is only
+raised for payload chunks. A `scrypt` stanza must be the only stanza in the header; a header
+mixing it with other stanzas raises `HeaderParseError`, as in age.
+
+Headers are parsed strictly (age spec, C2SP `age.md`): ASCII only, `\n` line endings, canonical
+unpadded base64, 64-column stanza bodies. Headers are capped at **4096 bytes**; larger input is
+rejected with `HeaderParseError` while it is scanned.
+
+The identifier may carry one parameter: `?chunk=N` on `age-encryption.org/v1` and `?maxchunk=N` on
+the age-rt identifier (positive integer, ASCII digits, no leading zeros; unknown parameters are
+rejected). This extension is opt-in, for tests and implementations that know what they do. It
+deliberately changes the header identifier so that standard age implementations reject the file
+instead of misreading it. Keep the default 65536 for interoperable files.
+
+### Async and scrypt cost
+
+scrypt at the default work factor 18 takes about 0.5 s and 256 MiB. `from_passphrase()` and the
+header unlock in the decoders block for that long. The library does not depend on `asyncio`; it
+offers hooks instead.
+
+Decoders expose a two-phase header unlock: the byte that completes the header only parses and
+validates it (cheap); `unlock_pending` is then `True` and `unlock()` does the scrypt derivation, key
+unwrap and header MAC check. If you do not call `unlock()`, the next `feed()` does, so plain sync
+code needs no change (a wrong passphrase then surfaces at the first `feed()` after the header).
+`bytes_wanted` is already the next requirement (16 for the nonce) while the unlock is pending.
+
+The async iterators take `run_sync`, any `Callable[[Callable[[], None]], Awaitable[object]]`
+(exported as `RunSync`):
+
+```python
+import asyncio
+from age_rt import AgeAutoDecoder, AgeRTEncoder, aiter_decode_chunks
+
+enc = await asyncio.to_thread(AgeRTEncoder.from_passphrase, passphrase)
+
+async for chunk in aiter_decode_chunks(
+    source, AgeAutoDecoder(passphrase), run_sync=asyncio.to_thread
+):
+    await process(chunk)
+```
+
+With anyio: `run_sync=anyio.to_thread.run_sync` and
+`await anyio.to_thread.run_sync(AgeRTEncoder.from_passphrase, passphrase)`. Without `run_sync` the
+unlock runs inline on the event loop.
 
 ## API Reference
 
@@ -268,7 +328,7 @@ Decode from a synchronous read function.
 
 **Yields:** Decrypted plaintext chunks
 
-**Raises:** `StreamTruncatedError`, `HeaderParseError`, `ChunkAuthenticationError`
+**Raises:** `StreamTruncatedError`, `HeaderParseError`, `WrongPassphraseError`, `ChunkAuthenticationError`
 
 **Example:**
 ```python
@@ -280,10 +340,10 @@ with open('encrypted.age-rt', 'rb') as f:
 ---
 
 ```python
-async aiter_decode_callable(read_func: Callable[[int], Awaitable[bytes]], decoder: AgeRTDecoder | AgeDecoder | AgeAutoDecoder) -> AsyncIterator[bytes]
+async aiter_decode_callable(read_func: Callable[[int], Awaitable[bytes]], decoder: AgeRTDecoder | AgeDecoder | AgeAutoDecoder, *, run_sync: RunSync | None = None) -> AsyncIterator[bytes]
 ```
 
-Async version of `iter_decode_callable()`.
+Async version of `iter_decode_callable()`. `run_sync` (e.g. `asyncio.to_thread`) runs the blocking header unlock off the event loop; see [Async and scrypt cost](#async-and-scrypt-cost).
 
 **Example:**
 ```python
@@ -302,10 +362,10 @@ Decode from an iterable of byte blobs. Handles internal buffering when blobs don
 ---
 
 ```python
-async aiter_decode_chunks(data_source: AsyncIterable[bytes], decoder: AgeRTDecoder | AgeDecoder | AgeAutoDecoder) -> AsyncIterator[bytes]
+async aiter_decode_chunks(data_source: AsyncIterable[bytes], decoder: AgeRTDecoder | AgeDecoder | AgeAutoDecoder, *, run_sync: RunSync | None = None) -> AsyncIterator[bytes]
 ```
 
-Async version of `iter_decode_chunks()`.
+Async version of `iter_decode_chunks()`; `run_sync` as for `aiter_decode_callable()`.
 
 > **Breaking:** decode iterators do not yield the end-of-stream marker. A final empty chunk is a marker, not a message: the age-rt encode iterators append it so that no chunk has to be held back (a non-empty final chunk is equally valid), and it is the sole chunk of an empty age payload. Empty non-final chunks (age-rt heartbeats) are still yielded. Code that relied on a trailing `b""` must drop that assumption. For age-rt, `iter_decode(iter_encode(chunks))` now returns exactly `chunks`; for age, a trailing `b""` input is the end marker and is not returned. An empty payload decodes to no chunks. The low-level `decoder.feed()` still returns the empty final chunk; `decoder.is_done()` is the end-of-stream signal.
 
@@ -361,9 +421,9 @@ For advanced use cases requiring fine-grained control.
 AgeRTEncoder.from_passphrase(passphrase: str, max_chunk_size: int = 65536) -> AgeRTEncoder
 ```
 
-Create an age-rt encoder. Generates a random 16-byte file key and scrypt salt internally.
+Create an age-rt encoder. Generates a random 16-byte file key and scrypt salt internally. Blocks for ~0.5 s at the default work factor (see [Async and scrypt cost](#async-and-scrypt-cost)).
 
-⚠️ **Non-standard `max_chunk_size` values (other than 65536) are for internal/testing use only.** They create non-interoperable streams with a modified identifier.
+⚠️ **Non-standard `max_chunk_size` values (other than 65536) are an opt-in for tests and for implementations that know what they do.** The value goes into the header identifier (`...?maxchunk=N`), which deliberately changes it so that standard age implementations reject the file instead of misreading it. Keep the default 65536 for interoperable files.
 
 **Instance methods:**
 
@@ -385,7 +445,7 @@ AgeEncoder.from_passphrase(passphrase: str, chunk_size: int = 65536) -> AgeEncod
 
 Create a standard age v1 encoder. Uses a fixed 16-byte file key and fixed chunk size.
 
-⚠️ **Non-standard `chunk_size` values (other than 65536) are for internal/testing use only.** They create non-interoperable streams that will fail to decode with other age implementations.
+⚠️ **Non-standard `chunk_size` values (other than 65536) are an opt-in for tests and for implementations that know what they do.** The value goes into the header identifier (`age-encryption.org/v1?chunk=N`), which deliberately changes it so that standard age implementations reject the file instead of misreading it. Keep the default 65536 for interoperable files.
 
 ⚠️ **`AgeEncoder` requires non-final chunks to be exactly `chunk_size` bytes.** When using `iter_encode_chunks()`, ensure your chunks match the encoder's `chunk_size`, or the final chunk is automatically detected via short read. Mismatched chunk sizes will raise `ValueError`.
 
@@ -405,19 +465,21 @@ AgeRTDecoder(passphrase: str, max_chunk_size: int = 65536)
 
 Stateful push-based decoder for age-rt v0.2 streams.
 
-⚠️ **The `max_chunk_size` parameter is for internal/testing use only.** Use the default (65536) for standard age-rt streams.
+⚠️ **The `max_chunk_size` parameter is an opt-in for tests and implementations that know what they do.** Use the default (65536) for standard age-rt streams.
 
 **Properties / methods:**
 
 ```python
 bytes_wanted: int      # bytes to supply to the next feed() call; 0 when done
+unlock_pending: bool   # header parsed, scrypt unlock not yet run
+unlock() -> None       # blocking, CPU-heavy; no-op if not pending; idempotent
 is_done() -> bool
 feed(data: bytes) -> bytes | None
 ```
 
 `feed()` returns a decrypted plaintext chunk when one is ready, otherwise `None`. Call with exactly `bytes_wanted` bytes (1 byte during header scan, 16 during nonce, variable during data).
 
-**Raises:** `HeaderParseError`, `ChunkAuthenticationError`, `InsufficientDataError`
+**Raises:** `HeaderParseError`, `WrongPassphraseError`, `ChunkAuthenticationError`, `InsufficientDataError`
 
 **Usage pattern:**
 ```python
@@ -448,7 +510,7 @@ Stateful push-based decoder for standard age v1 streams. Identical interface to 
 AgeAutoDecoder(passphrase: str, max_chunk_size: int = 65536)
 ```
 
-Auto-detecting decoder. Reads the header byte-by-byte, detects the format identifier, then delegates all payload decoding to an inner `AgeDecoder` (age v1) or `AgeRTDecoder` (age-rt). Raises `HeaderParseError` if the identifier is unknown.
+Auto-detecting decoder. Reads the header byte-by-byte, detects the format identifier, then delegates all payload decoding to an inner `AgeDecoder` (age v1) or `AgeRTDecoder` (age-rt). Raises `HeaderParseError` if the identifier is unknown. `unlock_pending` / `unlock()` delegate to the inner decoder.
 
 Identical `bytes_wanted` / `is_done()` / `feed()` interface — drop-in replacement for either decoder in any iterator function.
 

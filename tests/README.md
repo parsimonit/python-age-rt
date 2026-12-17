@@ -36,6 +36,11 @@ The test suite is split into the following modules:
   - `aiter_decode_callable()` - Async callable decoding
   - `aiter_decode_chunks()` - Async chunk decoding
 
+- **`test_limits.py`** - `WrongPassphraseError`, the two-phase `unlock()`, keyword-only
+  constructors, trailing data in `decode_bytes`, and a `python -O` round trip.
+- **`test_header_grammar.py`** - Strict age header grammar with crafted headers, and the private
+  `_decode_age_with_file_key` test hook.
+
 ### Format and Error Tests
 - **`test_formats.py`** - Format interoperability and identifier handling
   - age-rt vs age v1 format distinction

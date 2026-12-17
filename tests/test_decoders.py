@@ -11,10 +11,10 @@ from age_rt import (
     AgeEncoder,
     AgeRTDecoder,
     AgeRTEncoder,
-    ChunkAuthenticationError,
     HeaderParseError,
     InsufficientDataError,
     StreamTruncatedError,
+    WrongPassphraseError,
     iter_decode_callable,
     iter_encode_chunks,
 )
@@ -47,7 +47,7 @@ def test_wrong_passphrase(passphrase, passphrase_wrong):
 
     # Try to decode with wrong passphrase
     output.seek(0)
-    with pytest.raises(ChunkAuthenticationError):
+    with pytest.raises(WrongPassphraseError):
         list(iter_decode_callable(output.read, AgeRTDecoder(passphrase_wrong)))
 
 
@@ -138,7 +138,7 @@ def test_age_wrong_passphrase(passphrase, passphrase_wrong):
     """AgeDecoder must reject a wrong passphrase."""
     wire = age_encode(b"secret", passphrase)
 
-    with pytest.raises(ChunkAuthenticationError):
+    with pytest.raises(WrongPassphraseError):
         list(iter_decode_callable(io.BytesIO(wire).read, AgeDecoder(passphrase_wrong)))
 
 

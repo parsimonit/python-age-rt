@@ -1,15 +1,20 @@
 """Minimal smoke tests for async iterator functions."""
 
+import asyncio
+
 import pytest
 
 from age_rt import (
+    AgeAutoDecoder,
     AgeDecoder,
     AgeEncoder,
     AgeRTDecoder,
     AgeRTEncoder,
+    WrongPassphraseError,
     aiter_decode_callable,
     aiter_decode_chunks,
     aiter_encode_chunks,
+    iter_encode_chunks,
 )
 
 
@@ -225,3 +230,71 @@ async def test_aiter_encode_chunks_age_rt_heartbeat_roundtrip(passphrase):
         async for chunk in aiter_decode_chunks(async_chunk_source([wire]), AgeRTDecoder(passphrase))
     ]
     assert decoded == chunks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decoder_cls", [AgeRTDecoder, AgeDecoder, AgeAutoDecoder])
+async def test_run_sync_fake_records_unlock(passphrase, decoder_cls):
+    """run_sync is awaited with decoder.unlock exactly once, before the unlock would run inline."""
+    if decoder_cls is AgeRTDecoder:
+        wire = b"".join(iter_encode_chunks([b"a", b"b"], AgeRTEncoder.from_passphrase(passphrase)))
+    else:
+        wire = b"".join(iter_encode_chunks([b"ab"], AgeEncoder.from_passphrase(passphrase)))
+    decoder = decoder_cls(passphrase)
+    calls = []
+
+    async def run_sync(func):
+        calls.append((func, decoder.unlock_pending))
+        func()
+
+    out = [
+        c async for c in aiter_decode_chunks(async_chunk_source([wire]), decoder, run_sync=run_sync)
+    ]
+    assert b"".join(out) == (b"ab")
+    assert len(calls) == 1
+    assert calls[0][0] == decoder.unlock
+    assert calls[0][1] is True
+    assert not decoder.unlock_pending
+
+    decoder = decoder_cls(passphrase)
+    calls.clear()
+
+    async def read(n, _buf=[wire]):  # noqa: B006
+        data, _buf[0] = _buf[0][:n], _buf[0][n:]
+        return data
+
+    out = [c async for c in aiter_decode_callable(read, decoder, run_sync=run_sync)]
+    assert b"".join(out) == b"ab"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_sync_asyncio_to_thread(passphrase, sample_chunks):
+    enc = await asyncio.to_thread(AgeRTEncoder.from_passphrase, passphrase)
+    wire = b"".join([c async for c in aiter_encode_chunks(async_chunk_source(sample_chunks), enc)])
+    out = [
+        c
+        async for c in aiter_decode_chunks(
+            async_chunk_source([wire]), AgeAutoDecoder(passphrase), run_sync=asyncio.to_thread
+        )
+    ]
+    assert out == sample_chunks
+
+
+@pytest.mark.asyncio
+async def test_run_sync_propagates_wrong_passphrase(passphrase):
+    wire = b"".join(iter_encode_chunks([b"a"], AgeRTEncoder.from_passphrase(passphrase)))
+    with pytest.raises(WrongPassphraseError):
+        async for _ in aiter_decode_chunks(
+            async_chunk_source([wire]), AgeRTDecoder("nope"), run_sync=asyncio.to_thread
+        ):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_without_run_sync_still_decodes(passphrase, sample_chunks):
+    wire = b"".join(iter_encode_chunks(sample_chunks, AgeRTEncoder.from_passphrase(passphrase)))
+    out = [
+        c async for c in aiter_decode_chunks(async_chunk_source([wire]), AgeRTDecoder(passphrase))
+    ]
+    assert out == sample_chunks

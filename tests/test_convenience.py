@@ -113,11 +113,11 @@ def test_encode_bytes_empty_chunks(passphrase):
 
 def test_decode_bytes_wrong_passphrase(passphrase, passphrase_wrong, sample_chunks):
     """Test decode_bytes with wrong passphrase."""
-    from age_rt import ChunkAuthenticationError
+    from age_rt import WrongPassphraseError
 
     encrypted = encode_bytes(sample_chunks, AgeRTEncoder.from_passphrase(passphrase))
 
-    with pytest.raises(ChunkAuthenticationError):
+    with pytest.raises(WrongPassphraseError):
         list(decode_bytes(encrypted, AgeRTDecoder(passphrase_wrong)))
 
 
@@ -133,7 +133,9 @@ def test_encode_file_large_chunks(passphrase, tmp_path):
     max_chunk_size = 2 * 1024 * 1024  # 2 MB
     with open(file_path, "wb") as f:
         encode_file(
-            chunks, f, AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size)
+            chunks,
+            f,
+            AgeRTEncoder.from_passphrase(passphrase, max_chunk_size=max_chunk_size),
         )
 
     # Decode and verify

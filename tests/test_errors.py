@@ -14,6 +14,7 @@ from age_rt import (
     HeaderParseError,
     InsufficientDataError,
     StreamTruncatedError,
+    WrongPassphraseError,
     iter_decode_callable,
 )
 
@@ -97,12 +98,12 @@ def test_corrupted_scrypt_work_factor(passphrase):
         passphrase, os.urandom(16), os.urandom(16), _AGE_RT_IDENTIFIER
     )
 
-    # Replace work factor 18 with 17
-    invalid_header = valid_header.replace(b" 18\n", b" 17\n")
-
-    with pytest.raises(HeaderParseError, match="work factor"):
-        decoder = AgeRTDecoder(passphrase)
-        list(iter_decode_callable(io.BytesIO(invalid_header).read, decoder))
+    # Replace work factor 18 with an invalid encoding
+    for bad in (b"0", b"010", b"+10", b"1x", b"99999999999999999999"):
+        invalid_header = valid_header.replace(b" 18\n", b" " + bad + b"\n")
+        with pytest.raises(HeaderParseError, match="work factor"):
+            decoder = AgeRTDecoder(passphrase)
+            list(iter_decode_callable(io.BytesIO(invalid_header).read, decoder))
 
 
 def test_header_hmac_failure(passphrase, passphrase_wrong):
@@ -111,7 +112,7 @@ def test_header_hmac_failure(passphrase, passphrase_wrong):
     # This is already tested elsewhere, but let's be explicit about HMAC
     wire = age_rt_encode([b"test"], passphrase)
 
-    with pytest.raises(ChunkAuthenticationError):
+    with pytest.raises(WrongPassphraseError):
         list(iter_decode_callable(io.BytesIO(wire).read, AgeRTDecoder(passphrase_wrong)))
 
 
@@ -198,7 +199,7 @@ def test_special_utf8_passphrase():
     assert decoded == chunks
 
     # Wrong passphrase should still fail
-    with pytest.raises(ChunkAuthenticationError):
+    with pytest.raises(WrongPassphraseError):
         list(iter_decode_callable(io.BytesIO(wire).read, AgeRTDecoder("wrong")))
 
 

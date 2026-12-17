@@ -15,6 +15,23 @@ maintainers.
 
 - `Encoder` and `Decoder` protocols for passing custom implementations to the encode and decode
   helpers.
+- `unlock_pending` and `unlock()` on decoders plus `run_sync` on the async decode iterators,
+  allowing header unlock work to run off the event loop.
+
+### Changed
+
+- **Breaking:** stream-derived failures always raise `AgeRTError` subclasses, and only cryptographic
+  authentication failures are reported as authentication errors. Wrong passphrases or headers
+  without a `scrypt` recipient raise `WrongPassphraseError` on the first `feed()` after the header
+  instead of `ChunkAuthenticationError`; `ValueError`/`TypeError` are only for invalid arguments and
+  `RuntimeError` only for API misuse.
+- **Breaking:** headers are parsed strictly (age spec): ASCII only, `\n` line endings, canonical
+  base64, 64-column stanza bodies, exact stanza and footer lines, strict identifier parameters, and a
+  single `scrypt` stanza; non-ASCII header bytes, digits and identifier parameters raise
+  `HeaderParseError` instead of leaking `ValueError`.
+- **Breaking:** `decode_bytes` raises `DecodeError` on trailing data instead of ignoring it.
+- **Breaking:** constructor signatures changed: low-level encoders take keyword-only arguments, and
+  decoders reject unknown keyword arguments instead of ignoring misspellings.
 
 ### Fixed
 
