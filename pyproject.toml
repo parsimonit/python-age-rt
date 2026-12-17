@@ -44,13 +44,10 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/age_rt.py"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/py.typed" = "py.typed"
+packages = ["src/age_rt"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/age_rt.py", "src/py.typed"]
+include = ["src/age_rt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -60,21 +57,16 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "B", "BLE", "UP"]
 
 [tool.mypy]
 python_version = "3.10"
-warn_return_any = true
+strict = true
 warn_unused_configs = true
-disallow_untyped_defs = false
-# Relax strictness for v0.1.0 - avoid None/Optional false positives
-check_untyped_defs = false
-warn_redundant_casts = true
-warn_unused_ignores = false
 
 [tool.poe.tasks]
 linter-check = "ruff check src/ tests/"
 format-check = "ruff format --check src/ tests/"
-type-check = "mypy src/age_rt.py"
-pytest = "pytest tests/ -v --cov=src --cov-report=term"
+type-check = "mypy src/age_rt"
+pytest = "pytest tests/ -v --cov=age_rt --cov-report=term"
 checkall = ["linter-check", "format-check", "type-check", "pytest"]

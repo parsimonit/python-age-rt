@@ -361,7 +361,7 @@ For advanced use cases requiring fine-grained control.
 AgeRTEncoder.from_passphrase(passphrase: str, max_chunk_size: int = 65536) -> AgeRTEncoder
 ```
 
-Create an age-rt encoder. Generates a random 32-byte file key and scrypt salt internally.
+Create an age-rt encoder. Generates a random 16-byte file key and scrypt salt internally.
 
 ⚠️ **Non-standard `max_chunk_size` values (other than 65536) are for internal/testing use only.** They create non-interoperable streams with a modified identifier.
 
@@ -543,7 +543,9 @@ The primary protocol spec can be found at the [age-rt-encryption repository](htt
 
 ## Package Structure
 
-Currently a single-file module (`age_rt.py`) for easy integration. Future versions may deliver a richer internal structure.
+`age_rt` ships as a package so that PEP 561 type information is available to type checkers: the wheel
+contains `age_rt/__init__.py` and `age_rt/py.typed`. The implementation is still a single
+self-contained file, `src/age_rt/__init__.py`, which can be vendored by copying it as `age_rt.py`.
 
 ## Release Notes
 
@@ -551,7 +553,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the history of changes, and the [GitHub rel
 
 **Limitations:**
 - Passphrase mode only (no public key support yet)
-- Single-file module (no internal package structure)
+- Single self-contained implementation file (shipped inside the `age_rt` package)
 
 **Security Note:** This implementation has not been independently audited. Use at your own risk.
 

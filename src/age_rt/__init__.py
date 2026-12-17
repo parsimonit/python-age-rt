@@ -46,26 +46,27 @@ Requires: cryptography>=41.0.0
 """
 
 import base64
+import binascii
 import hashlib as _hashlib
 import hmac as _hmac
 import io
 import os
 import re
 import struct
-from dataclasses import dataclass
-from enum import Enum, auto
-from importlib.metadata import PackageNotFoundError, version
-from typing import (
+from collections.abc import (
     AsyncIterable,
     AsyncIterator,
     Awaitable,
-    BinaryIO,
     Callable,
     Iterable,
     Iterator,
-    TypeGuard,
 )
+from dataclasses import dataclass
+from enum import Enum, auto
+from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeGuard
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -75,6 +76,34 @@ try:
     __version__ = version("age-rt")
 except PackageNotFoundError:
     __version__ = "unknown"
+
+__all__ = [
+    "CHUNK_SIZE",
+    "AgeAutoDecoder",
+    "AgeDecoder",
+    "AgeEncoder",
+    "AgeRTDecoder",
+    "AgeRTEncoder",
+    "AgeRTError",
+    "ChunkAuthenticationError",
+    "DecodeError",
+    "Decoder",
+    "Encoder",
+    "HeaderParseError",
+    "InsufficientDataError",
+    "StreamTruncatedError",
+    "__version__",
+    "aiter_decode_callable",
+    "aiter_decode_chunks",
+    "aiter_encode_chunks",
+    "decode_bytes",
+    "decode_file",
+    "encode_bytes",
+    "encode_file",
+    "iter_decode_callable",
+    "iter_decode_chunks",
+    "iter_encode_chunks",
+]
 
 
 # ============================================================================
@@ -153,6 +182,45 @@ class StreamTruncatedError(DecodeError):
 
 
 # ============================================================================
+# Public Protocols
+# ============================================================================
+
+
+class Encoder(Protocol):
+    """Structural type for stream encoders. The encode helpers accept any implementation."""
+
+    @property
+    def finalized(self) -> bool:
+        """Whether the stream has been finalized."""
+        ...
+
+    def get_header(self) -> bytes:
+        """Return the stream header."""
+        ...
+
+    def encode_chunk(self, plaintext: bytes, is_final: bool | None = None) -> bytes:
+        """Encode one chunk."""
+        ...
+
+
+class Decoder(Protocol):
+    """Structural type for decoders. The decode helpers accept any implementation."""
+
+    @property
+    def bytes_wanted(self) -> int:
+        """Number of bytes the decoder wants next."""
+        ...
+
+    def is_done(self) -> bool:
+        """Whether decoding is complete."""
+        ...
+
+    def feed(self, data: bytes) -> bytes | None:
+        """Feed bytes to the decoder."""
+        ...
+
+
+# ============================================================================
 # Internal Helper Functions
 # ============================================================================
 
@@ -186,8 +254,8 @@ def _unwrap_file_key(
     wrap_key = _derive_file_key_from_passphrase(passphrase, scrypt_salt, scrypt_context)
     try:
         return ChaCha20Poly1305(wrap_key).decrypt(b"\x00" * 12, wrapped, None)
-    except Exception as e:
-        raise ChunkAuthenticationError(f"Failed to unwrap file key (wrong passphrase?): {e}")
+    except InvalidTag as e:
+        raise ChunkAuthenticationError("Failed to unwrap file key (wrong passphrase?)") from e
 
 
 def _encode_age_scrypt_header(
@@ -203,7 +271,7 @@ def _encode_age_scrypt_header(
     salt_b64 = _b64_encode(scrypt_salt)
     body_b64 = _b64_encode_wrapped(wrapped_key)
     # Build header_no_mac: ends with b"---" (no space or newline)
-    header_no_mac = (f"{identifier}\n-> scrypt {salt_b64} 18\n{body_b64}\n---").encode("utf-8")
+    header_no_mac = (f"{identifier}\n-> scrypt {salt_b64} 18\n{body_b64}\n---").encode()
     # HMAC-SHA256(key=HKDF(file_key, salt=None, info="header"), data=header_no_mac)
     hmac_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"header").derive(
         file_key
@@ -252,7 +320,7 @@ def _parse_identifier_params(identifier: str) -> tuple[str, dict[str, int]]:
         return identifier, {}
 
     base, query = identifier.split("?", 1)
-    params = {}
+    params: dict[str, int] = {}
 
     for pair in query.split("&"):
         if "=" not in pair:
@@ -318,8 +386,8 @@ def _parse_header_bytes(buf: bytes) -> _Header:
     mac_b64_bytes = buf[sep + 5 :].rstrip(b"\n")
     try:
         mac = _b64_decode(mac_b64_bytes.decode("ascii"))
-    except Exception as e:
-        raise HeaderParseError(f"Invalid header MAC encoding: {e}")
+    except (binascii.Error, UnicodeDecodeError) as e:
+        raise HeaderParseError(f"Invalid header MAC encoding: {e}") from e
     if len(mac) != 32:
         raise HeaderParseError(f"Invalid header MAC length: {len(mac)}")
 
@@ -339,8 +407,8 @@ def _parse_header_bytes(buf: bytes) -> _Header:
     body_b64 = "".join(line for line in lines[2:] if line)
     try:
         stanza_body = _b64_decode(body_b64)
-    except Exception as e:
-        raise HeaderParseError(f"Invalid stanza body: {e}")
+    except binascii.Error as e:
+        raise HeaderParseError(f"Invalid stanza body: {e}") from e
 
     return _Header(
         full_identifier=full_identifier,
@@ -373,8 +441,8 @@ def _scrypt_unwrap(parsed: _Header, passphrase: str) -> bytes:
         raise HeaderParseError(f"Unsupported scrypt work factor: 2^{log_n_str}")
     try:
         scrypt_salt = _b64_decode(salt_b64)
-    except Exception as e:
-        raise HeaderParseError(f"Invalid scrypt salt: {e}")
+    except binascii.Error as e:
+        raise HeaderParseError(f"Invalid scrypt salt: {e}") from e
     if len(scrypt_salt) != 16:
         raise HeaderParseError("Scrypt salt must be 16 bytes")
     scrypt_context = b"age-encryption.org/v1/scrypt"
@@ -591,14 +659,13 @@ class AgeRTDecoder:
         CHUNK_DATA = auto()
         DONE = auto()
 
-    def __init__(self, passphrase: str, max_chunk_size: int = CHUNK_SIZE, **kwargs):
+    def __init__(self, passphrase: str, max_chunk_size: int = CHUNK_SIZE):
         """
         Initialize decoder with passphrase.
 
         Args:
             passphrase: Passphrase for decryption
             max_chunk_size: Maximum chunk size to accept (default 65536)
-            **kwargs: Reserved for future extensions
 
         Raises:
             ValueError: If max_chunk_size is invalid
@@ -727,7 +794,7 @@ class AgeRTDecoder:
                 self._state = AgeRTDecoder._State.CHUNK_LENGTH
                 self._bytes_wanted = 4
                 return plaintext
-            except Exception:
+            except InvalidTag:
                 pass
             try:
                 plaintext = self._cipher.decrypt(
@@ -737,8 +804,10 @@ class AgeRTDecoder:
                 self._state = AgeRTDecoder._State.DONE
                 self._bytes_wanted = 0
                 return plaintext
-            except Exception as e:
-                raise ChunkAuthenticationError(f"Auth failed at chunk {self._chunk_index}: {e}")
+            except InvalidTag as e:
+                raise ChunkAuthenticationError(
+                    f"Auth failed at chunk {self._chunk_index}: {e}"
+                ) from e
 
         elif self._state == AgeRTDecoder._State.DONE:
             raise RuntimeError("Decoder already complete")
@@ -924,14 +993,13 @@ class AgeDecoder:
         CHUNK_DATA = auto()
         DONE = auto()
 
-    def __init__(self, passphrase: str, chunk_size: int = CHUNK_SIZE, **kwargs):
+    def __init__(self, passphrase: str, chunk_size: int = CHUNK_SIZE):
         """
         Initialize decoder with passphrase.
 
         Args:
             passphrase: Passphrase for decryption
             chunk_size: Expected chunk size (default 65536)
-            **kwargs: Reserved for future extensions
 
         Raises:
             ValueError: If chunk_size is invalid
@@ -1039,15 +1107,17 @@ class AgeDecoder:
                     )
                     self._chunk_index += 1
                     return plaintext
-                except Exception:
+                except InvalidTag:
                     pass
 
             try:
                 plaintext = self._cipher.decrypt(
                     _make_aead_nonce(self._chunk_index, True), ciphertext, None
                 )
-            except Exception as e:
-                raise ChunkAuthenticationError(f"Auth failed at chunk {self._chunk_index}: {e}")
+            except InvalidTag as e:
+                raise ChunkAuthenticationError(
+                    f"Auth failed at chunk {self._chunk_index}: {e}"
+                ) from e
 
             # age v1.1.0: an empty final chunk is only valid as the sole chunk
             if not plaintext and self._chunk_index > 0:
@@ -1145,7 +1215,7 @@ class AgeAutoDecoder:
 
 def iter_encode_chunks(
     chunks: Iterable[bytes],
-    encoder: "AgeRTEncoder | AgeEncoder",
+    encoder: Encoder,
 ) -> Iterator[bytes]:
     """
     Encode chunks as an iterator, delegating all crypto to the provided encoder.
@@ -1183,7 +1253,7 @@ def iter_encode_chunks(
 
 async def aiter_encode_chunks(
     chunks: AsyncIterable[bytes],
-    encoder: "AgeRTEncoder | AgeEncoder",
+    encoder: Encoder,
 ) -> AsyncIterator[bytes]:
     """
     Encode chunks from an async iterable, delegating all crypto to the provided encoder.
@@ -1205,7 +1275,7 @@ async def aiter_encode_chunks(
 
 def _is_message(
     result: bytes | None,
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> TypeGuard[bytes]:
     """
     Whether a feed() result is a message for the caller of a decode iterator.
@@ -1219,7 +1289,7 @@ def _is_message(
 
 def iter_decode_callable(
     read_func: Callable[[int], bytes],
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> Iterator[bytes]:
     """
     Decode from a synchronous read function using the provided decoder.
@@ -1257,7 +1327,7 @@ def iter_decode_callable(
 
 async def aiter_decode_callable(
     read_func: Callable[[int], Awaitable[bytes]],
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> AsyncIterator[bytes]:
     """
     Decode from an asynchronous read function using the provided decoder.
@@ -1287,7 +1357,7 @@ async def aiter_decode_callable(
 
 def _feed_decoder_from_buffer(
     buffer: bytearray,
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
     source_exhausted: bool,
 ) -> bytes | None:
     """
@@ -1312,7 +1382,7 @@ def _feed_decoder_from_buffer(
         try:
             result = decoder.feed(data)
         except InsufficientDataError:
-            raise StreamTruncatedError("Source exhausted before decoding complete")
+            raise StreamTruncatedError("Source exhausted before decoding complete") from None
         if not decoder.is_done():
             raise StreamTruncatedError("Source exhausted before decoding complete")
         return result
@@ -1323,7 +1393,7 @@ def _feed_decoder_from_buffer(
 
 def iter_decode_chunks(
     data_source: Iterable[bytes],
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> Iterator[bytes]:
     """
     Decode from an iterable of byte blobs using the provided decoder.
@@ -1377,7 +1447,7 @@ def iter_decode_chunks(
 
 async def aiter_decode_chunks(
     data_source: AsyncIterable[bytes],
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> AsyncIterator[bytes]:
     """
     Decode from an async iterable of byte blobs using the provided decoder.
@@ -1437,7 +1507,7 @@ async def aiter_decode_chunks(
 def encode_file(
     chunks: Iterable[bytes],
     file: BinaryIO,
-    encoder: "AgeRTEncoder | AgeEncoder",
+    encoder: Encoder,
 ) -> None:
     """
     Encode chunks to a file-like object.
@@ -1452,7 +1522,7 @@ def encode_file(
 
 def encode_bytes(
     chunks: Iterable[bytes],
-    encoder: "AgeRTEncoder | AgeEncoder",
+    encoder: Encoder,
 ) -> bytes:
     """
     Encode chunks to a bytes object.
@@ -1468,7 +1538,7 @@ def encode_bytes(
 
 def decode_file(
     file: BinaryIO,
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> Iterator[bytes]:
     """
     Decode from a file-like object.
@@ -1483,7 +1553,7 @@ def decode_file(
 
 def decode_bytes(
     data: bytes,
-    decoder: "AgeRTDecoder | AgeDecoder | AgeAutoDecoder",
+    decoder: Decoder,
 ) -> Iterator[bytes]:
     """
     Decode from a bytes object.
@@ -1493,3 +1563,12 @@ def decode_bytes(
         ...     print(chunk)
     """
     yield from iter_decode_callable(io.BytesIO(data).read, decoder)
+
+
+if TYPE_CHECKING:
+
+    def _check_encoder(encoder: AgeRTEncoder | AgeEncoder) -> Encoder:
+        return encoder
+
+    def _check_decoder(decoder: AgeRTDecoder | AgeDecoder | AgeAutoDecoder) -> Decoder:
+        return decoder

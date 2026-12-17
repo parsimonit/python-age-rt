@@ -50,6 +50,10 @@ The test suite is split into the following modules:
   - HMAC validation
   - UTF-8 passphrase handling
   - Large header rejection
+  - Rejection of misspelled decoder keyword arguments
+
+- **`test_package.py`** - Tests for the public package API
+  - `__all__` completeness
 
 ### Test Infrastructure
 - **`conftest.py`** - Shared fixtures and helper functions

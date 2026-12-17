@@ -11,6 +11,15 @@ maintainers.
 
 ## [Unreleased]
 
+### Added
+
+- `Encoder` and `Decoder` protocols for passing custom implementations to the encode and decode
+  helpers.
+
+### Fixed
+
+- The package now ships PEP 561 type information to type checkers.
+
 ## [0.3.0] - 2026-11-04
 
 ### Changed

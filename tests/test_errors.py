@@ -7,6 +7,7 @@ import pytest
 from conftest import age_rt_encode
 
 from age_rt import (
+    AgeDecoder,
     AgeRTDecoder,
     AgeRTEncoder,
     ChunkAuthenticationError,
@@ -148,6 +149,14 @@ def test_decoder_insufficient_data(passphrase):
     # Feed too many bytes
     with pytest.raises(InsufficientDataError):
         decoder.feed(wire[: wanted + 10])
+
+
+def test_decoder_rejects_misspelled_arguments():
+    """Test that typos in decoder keyword arguments raise TypeError."""
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        AgeRTDecoder("secret", max_chunck_size=1024)
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        AgeDecoder("secret", chunk_sise=1024)
 
 
 def test_malformed_header_no_footer(passphrase):
