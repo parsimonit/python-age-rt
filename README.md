@@ -559,6 +559,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the history of changes, and the [GitHub rel
 
 Contributions are welcome! Please see the [GitHub repository](https://github.com/parsimonit/python-age-rt) for issue tracking and pull requests.
 
+See the [branch policy](BRANCH_POLICY.md) for what may land on trunk.
+
 ## License
 
 MIT License. See [LICENSE](LICENSE) file for details.
